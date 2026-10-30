@@ -39,6 +39,16 @@ export default function WidgetSetup() {
         <h2 className="card-title">3. Use it at events</h2>
         <p className="muted">Make a QR code that opens <code>{origin}/chat?page=event-name</code> and print it at your booth. Visitors who scan it chat with the same bot, and the event name shows in the Inbox.</p>
       </div>
+
+      <div className="card">
+        <h2 className="card-title">Marketing pages</h2>
+        <p className="muted">Public pages with the chatbot built in. Toolkit downloads appear in Leads (source: landing) and in the Inbox.</p>
+        <ul className="steps">
+          <li><a className="link" href="/schools" target="_blank" rel="noreferrer">{origin}/schools</a> — landing page for schools</li>
+          <li><a className="link" href="/vr-lab-for-schools" target="_blank" rel="noreferrer">{origin}/vr-lab-for-schools</a> — SEO article</li>
+          <li>On any website, a button can open the chat into the demo flow: <code>{"onclick=\"PlinkMindChat.open('I want to book a demo')\""}</code></li>
+        </ul>
+      </div>
     </div>
   );
 }

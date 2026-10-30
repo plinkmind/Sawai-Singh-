@@ -1,32 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Send, X } from 'lucide-react';
-import { CHAT_URL, SUPABASE_KEY } from '../lib/supabase';
-  import Logo from '../components/Logo';
+import { getVisitorId, callChat as call } from '../lib/chatApi';
+import Logo from '../components/Logo';
+
 // Public chat page. Opened inside an iframe by public/widget.js on plinkmind.world,
 // or directly at /chat for testing.
-
-function getVisitorId() {
-  const make = () => `v-${crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now()}`;
-  try {
-    let id = localStorage.getItem('pm_visitor_id');
-    if (!id) { id = make(); localStorage.setItem('pm_visitor_id', id); }
-    return id;
-  } catch {
-    if (!window.__pmVisitor) window.__pmVisitor = make();
-    return window.__pmVisitor;
-  }
-}
-
-async function call(body) {
-  const res = await fetch(CHAT_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', apikey: SUPABASE_KEY },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Something went wrong');
-  return data;
-}
+// ?start=<text> sends that message right after the chat opens (used by "Book a demo" buttons).
 
 export default function ChatWidget() {
   const params = new URLSearchParams(window.location.search);
@@ -54,8 +33,22 @@ export default function ChatWidget() {
   useEffect(() => {
     document.body.classList.add('widget-body');
     call({ action: 'init', visitor_id: visitorId, page_url: pageUrl })
-      .then((d) => merge(d.messages))
+      .then((d) => {
+        merge(d.messages);
+        const start = params.get('start');
+        if (start) sendRef.current(null, start.slice(0, 300));
+        if (embedded) window.parent?.postMessage({ type: 'plinkmind-chat-ready' }, '*');
+      })
       .catch((e) => setError(e.message));
+
+    // the page around the widget can send a message, e.g. a "Book a demo" button
+    const onMsg = (e) => {
+      if (e.source === window.parent && e.data?.type === 'plinkmind-chat-send' && typeof e.data.text === 'string') {
+        sendRef.current(null, e.data.text.slice(0, 300));
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // poll for replies from the team
@@ -89,6 +82,9 @@ export default function ChatWidget() {
     }
   };
 
+  const sendRef = useRef(null);
+  sendRef.current = send;
+
   const last = messages[messages.length - 1];
   const linkify = (s) =>
     s.split(/(https?:\/\/[^\s]+)/g).map((part, i) =>
@@ -99,7 +95,7 @@ export default function ChatWidget() {
   return (
     <div className={`widget ${embedded ? 'embedded' : 'standalone'}`}>
       <div className="widget-head">
-          <Logo size={32} />
+        <Logo size={32} />
         <div>
           <b>PlinkMind</b>
           <div className="widget-sub"><span className="online" /> Usually replies instantly</div>

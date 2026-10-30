@@ -11,6 +11,8 @@ import Events from './pages/Events';
 import Knowledge from './pages/Knowledge';
 import WidgetSetup from './pages/WidgetSetup';
 import ChatWidget from './pages/ChatWidget';
+import SchoolsLanding from './marketing/SchoolsLanding';
+import VrLabArticle from './marketing/VrLabArticle';
 
 export default function App() {
   const [session, setSession] = useState(undefined);
@@ -36,6 +38,9 @@ export default function App() {
     <Routes>
       {/* public: embedded in plinkmind.world via widget.js */}
       <Route path="/chat" element={<ChatWidget />} />
+      {/* public marketing pages (no login) */}
+      <Route path="/schools" element={<SchoolsLanding />} />
+      <Route path="/vr-lab-for-schools" element={<VrLabArticle />} />
 
       {session === undefined ? (
         <Route path="*" element={<div className="center-screen muted">Loading…</div>} />

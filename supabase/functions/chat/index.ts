@@ -104,7 +104,7 @@ async function getLead(conv: any) {
 
 // Saves a patch from the bot onto this conversation's lead (creates it on first useful detail).
 // deno-lint-ignore no-explicit-any
-async function saveLead(conv: any, existing: any, patch: Record<string, unknown>) {
+async function saveLead(conv: any, existing: any, patch: Record<string, unknown>, source?: string) {
   const { notes_append, requirement_append, stage, ...fields } = patch as Record<string, any>;
   if (!Object.keys(fields).length && !notes_append && !requirement_append && !stage) return existing;
 
@@ -121,7 +121,7 @@ async function saveLead(conv: any, existing: any, patch: Record<string, unknown>
     const { data } = await db.from("leads").update(update).eq("id", existing.id).select().single();
     return data ?? existing;
   }
-  const { data, error } = await db.from("leads").insert({ ...update, source: conv.channel ?? "website" }).select().single();
+  const { data, error } = await db.from("leads").insert({ ...update, source: source ?? conv.channel ?? "website" }).select().single();
   if (error) {
     console.error(error);
     return null;
@@ -222,6 +222,58 @@ Deno.serve(async (req) => {
         status: conv.status,
         messages: await listMessages(conv.id, new Date(new Date(visitorMsg.created_at).getTime() - 1).toISOString()),
       });
+    }
+
+    // Form on a marketing page (e.g. the schools toolkit download)
+    if (action === "lead") {
+      const f = body?.form ?? {};
+      const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+      const name = str(f.name, 80);
+      const org = str(f.organization, 200);
+      const city = str(f.city, 80);
+      const role = str(f.role, 80);
+      const offer = str(f.offer, 200) || "Lead form";
+      const contact = extractContact(`${str(f.phone, 40)} ${str(f.email, 120)}`);
+      if (name.length < 2) return json({ error: "Please enter your name." }, 400);
+      if (!contact.phone && !contact.email) return json({ error: "Please enter a valid phone number or email." }, 400);
+
+      const conv = await getOrCreateConversation(visitor_id, page_url);
+      const { count } = await db
+        .from("messages")
+        .select("id", { count: "exact", head: true })
+        .eq("conversation_id", conv.id)
+        .gte("created_at", new Date(Date.now() - 60000).toISOString());
+      if ((count ?? 0) >= MAX_MSGS_PER_MINUTE) return json({ error: "Too many requests. Please wait a minute." }, 429);
+
+      // match the offering the page is about (e.g. "education")
+      let offeringId: string | null = null;
+      let offeringName: string | null = null;
+      const topic = str(f.offering_category, 60);
+      if (topic) {
+        const { data } = await db.from("offerings").select("id, name").ilike("category", `%${topic}%`).limit(1).maybeSingle();
+        offeringId = data?.id ?? null;
+        offeringName = data?.name ?? null;
+      }
+
+      const lead = await getLead(conv);
+      const patch: Record<string, unknown> = {
+        name,
+        ...(contact.phone ? { phone: contact.phone } : {}),
+        ...(contact.email ? { email: contact.email } : {}),
+        ...(org ? { organization: org } : {}),
+        ...(city ? { city } : {}),
+        ...(offeringId ? { offering_id: offeringId, interest: offeringName } : {}),
+        stage: "qualified",
+        notes_append: `${offer}${role ? ` (role: ${role})` : ""}`,
+      };
+      await saveLead(conv, lead, patch, "landing");
+      // shows up in the Inbox thread, so the team sees where this lead came from
+      await addMessage(
+        conv.id,
+        "visitor",
+        `[Form] ${offer}\nName: ${name}${role ? ` (${role})` : ""}${org ? `\nOrganisation: ${org}` : ""}${city ? `, ${city}` : ""}${contact.phone ? `\nPhone: ${contact.phone}` : ""}${contact.email ? `\nEmail: ${contact.email}` : ""}`,
+      );
+      return json({ ok: true });
     }
 
     return json({ error: "unknown action" }, 400);

@@ -3,6 +3,7 @@
  * Paste on any website, just before </body>:
  *   <script src="https://YOUR-APP.netlify.app/widget.js" defer></script>
  * Optional attributes: data-color="#6d28d9"  data-label="Chat with us"
+ * Open from your own buttons:  onclick="PlinkMindChat.open('I want to book a demo')"
  */
 (function () {
   if (window.__plinkmindWidget) return;
@@ -42,20 +43,37 @@
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span></span>';
   btn.querySelector('span').textContent = label;
 
-  var loaded = false;
-  function toggle(open) {
+  var loaded = false, ready = false, pending = null;
+  function toggle(open, startText) {
     var isOpen = typeof open === 'boolean' ? open : !frame.classList.contains('open');
     if (isOpen && !loaded) {
-      frame.src = base + '/chat?embed=1&page=' + encodeURIComponent(location.href);
+      frame.src = base + '/chat?embed=1&page=' + encodeURIComponent(location.href) +
+        (startText ? '&start=' + encodeURIComponent(startText) : '');
       loaded = true;
+      startText = null;
     }
     frame.classList.toggle('open', isOpen);
+    if (startText) {
+      if (ready) frame.contentWindow.postMessage({ type: 'plinkmind-chat-send', text: startText }, base);
+      else pending = startText;
+    }
   }
 
   btn.addEventListener('click', function () { toggle(); });
   window.addEventListener('message', function (e) {
-    if (e.origin === base && e.data && e.data.type === 'plinkmind-chat-close') toggle(false);
+    if (e.origin !== base || !e.data) return;
+    if (e.data.type === 'plinkmind-chat-close') toggle(false);
+    if (e.data.type === 'plinkmind-chat-ready') {
+      ready = true;
+      if (pending) { frame.contentWindow.postMessage({ type: 'plinkmind-chat-send', text: pending }, base); pending = null; }
+    }
   });
+
+  // For buttons on your pages:  PlinkMindChat.open()  or  PlinkMindChat.open('I want to book a demo')
+  window.PlinkMindChat = {
+    open: function (message) { toggle(true, typeof message === 'string' ? message : null); },
+    close: function () { toggle(false); },
+  };
 
   document.body.appendChild(frame);
   document.body.appendChild(btn);
