@@ -1,0 +1,16 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# React router: send every unknown path to the app (widget.js and assets are still served as files)
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# The chat page must be embeddable in an iframe on plinkmind.world
+[[headers]]
+  for = "/widget.js"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Cache-Control = "public, max-age=300"

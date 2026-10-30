@@ -1,0 +1,58 @@
+import { useEffect, useState } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { supabase, SUPABASE_URL } from './lib/supabase';
+import Layout from './components/Layout';
+import Login from './pages/Login';
+import Dashboard from './pages/Dashboard';
+import Inbox from './pages/Inbox';
+import Leads from './pages/Leads';
+import Offerings from './pages/Offerings';
+import Events from './pages/Events';
+import Knowledge from './pages/Knowledge';
+import WidgetSetup from './pages/WidgetSetup';
+import ChatWidget from './pages/ChatWidget';
+
+export default function App() {
+  const [session, setSession] = useState(undefined);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  if (!SUPABASE_URL) {
+    return (
+      <div className="center-screen">
+        <div className="card narrow">
+          <h2>Setup needed</h2>
+          <p className="muted">Create a <code>.env</code> file from <code>.env.example</code> with your Supabase URL and key, then restart.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <Routes>
+      {/* public: embedded in plinkmind.world via widget.js */}
+      <Route path="/chat" element={<ChatWidget />} />
+
+      {session === undefined ? (
+        <Route path="*" element={<div className="center-screen muted">Loading…</div>} />
+      ) : !session ? (
+        <Route path="*" element={<Login />} />
+      ) : (
+        <Route element={<Layout session={session} />}>
+          <Route index element={<Dashboard />} />
+          <Route path="inbox" element={<Inbox />} />
+          <Route path="leads" element={<Leads />} />
+          <Route path="offerings" element={<Offerings />} />
+          <Route path="events" element={<Events />} />
+          <Route path="knowledge" element={<Knowledge />} />
+          <Route path="widget" element={<WidgetSetup />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      )}
+    </Routes>
+  );
+}

@@ -1,0 +1,107 @@
+# PlinkMind Sales — sales & marketing app with PlinkMind's own chatbot (internal)
+
+**No paid AI, no API key, nothing to buy.** The chatbot is PlinkMind's own logic, running inside your Supabase project. Supabase and Netlify free plans are enough to start.
+
+What you get:
+
+- **Website chatbot** for plinkmind.world: greets visitors with tap-able buttons for each offering, answers FAQs, explains offerings, shows upcoming events, books demos, takes call-back requests, and collects name, phone/email, organisation and city. It understands simple English and Hinglish (e.g. "hospital ke liye kitna cost hoga?").
+- **Inbox**: see every chat live, click **Take over** to reply yourself, **Give back to bot** when done.
+- **Leads pipeline** (New → Qualified → Demo booked → Proposal → Won / Lost), filled automatically by the bot, with drag-and-drop and CSV export.
+- **Offerings, Events and Bot knowledge** pages: whatever you write here is what the bot says.
+- **Sales dashboard**: chats, leads, demos, won revenue, open pipeline, hot leads, leads by offering.
+
+---
+
+## How the bot works
+
+| Visitor does | Bot does |
+|---|---|
+| Opens the chat | Shows your greeting + buttons for every offering, events, talk to team |
+| Taps an offering, or types e.g. "school VR lab" | Explains that offering (description, best for, uses, price if you set one) and saves the interest on a lead |
+| Taps **Book a demo** | Asks name → phone/email → organisation & city → preferred time. Lead moves to **Demo booked** |
+| Asks about events / taps **Join: ‹event›** | Lists upcoming events, collects details, links the lead to the event |
+| Asks about price | Shows your price range, or offers a call back for a custom quote |
+| Asks a question in your FAQs | Replies with your FAQ answer |
+| Types "talk to a person" | Hands the chat to your team (shows as **Human** in the Inbox) |
+| Types something it doesn't understand twice | Offers to connect them to your team |
+
+Every phone number or email a visitor types is saved automatically. Each lead gets a score (0–100) based on what's known: interest, name, contact, organisation, event, demo booked.
+
+**To make the bot smarter:** add more FAQs (write the question the way a customer would type it), and use words customers use in each offering's *Description*, *Use cases* and *Best for*. Matching words in `supabase/functions/chat/bot.ts` (the `WORDS` and `SYNONYMS` lists) can be extended too, e.g. add Hindi words.
+
+---
+
+## Project structure
+
+```
+plinkmind-sales/
+├── index.html, netlify.toml, .env.example
+├── public/widget.js                    # the script you paste on plinkmind.world
+├── src/
+│   ├── lib/supabase.js
+│   ├── components/  Layout, Modal, CrudPage
+│   └── pages/       Login, Dashboard, Inbox, Leads, Offerings, Events,
+│                    Knowledge, WidgetSetup, ChatWidget (public /chat page)
+└── supabase/
+    ├── migrations/001_init.sql         # tables, security, starter offerings
+    ├── migrations/002_builtin_bot.sql  # bot memory, buttons, starter FAQs
+    └── functions/chat/
+        ├── index.ts                    # receives messages, saves chats & leads
+        └── bot.ts                      # PlinkMind's chatbot brain (edit freely)
+```
+
+---
+
+## Setup (all free)
+
+### 1. Supabase project
+1. Create a free project at supabase.com.
+2. **SQL Editor** → paste `supabase/migrations/001_init.sql` → **Run**.
+3. **SQL Editor** → paste `supabase/migrations/002_builtin_bot.sql` → **Run**.
+4. **Authentication → Sign In / Providers**: turn **off** "Allow new users to sign up".
+5. **Authentication → Users → Add user**: create a login for each team member.
+6. **Project Settings → API**: copy the **Project URL** and the **anon / publishable key**.
+
+### 2. Deploy the chat function (no API key needed)
+
+**Option A: in the browser (easiest)**
+1. Supabase → **Edge Functions** → **Deploy a new function** → **Via Editor**.
+2. Name it exactly `chat`.
+3. Create two files in the editor, `index.ts` and `bot.ts`, and paste the contents of the files with the same names from `supabase/functions/chat/`.
+4. Deploy, then open the function's **Settings** and turn **off "Verify JWT"** (website visitors aren't logged in). Save.
+
+**Option B: with the Supabase CLI**
+```bash
+supabase login
+supabase link --project-ref YOUR_PROJECT_REF
+supabase functions deploy chat --no-verify-jwt
+```
+
+Turning off JWT is safe here: the function only accepts chat messages and never exposes your tables. It also limits each visitor to 10 messages a minute.
+
+### 3. Run locally
+```bash
+cp .env.example .env      # paste your Supabase URL and key
+npm install
+npm run dev
+```
+Open http://localhost:5173 and sign in. Open http://localhost:5173/chat to talk to the bot.
+
+### 4. Deploy to Netlify (free)
+1. Push this folder to GitHub, then **Add new site → Import from Git** in Netlify (build settings come from `netlify.toml`).
+2. **Site configuration → Environment variables**: add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
+3. Deploy.
+
+### 5. Put the chatbot on plinkmind.world
+In the app, open **Website widget**, copy the one-line script, and paste it before `</body>` on your website.
+
+---
+
+## Before going live
+1. **Offerings**: rewrite the five starter offerings with real details. Add a price range only if you want the bot to share it.
+2. **Bot knowledge**: set your contact phone/email and greeting, then **check the starter FAQs** and change them to match how PlinkMind actually works. Add more.
+3. **Events**: add upcoming expos, demos and webinars with registration links.
+4. Test at `/chat` as a school, a hospital and a builder; check the Leads page fills in.
+
+## Later: smarter replies
+If you ever want free-form AI answers, you can run an open-source model on your own server (for example with Ollama) and call it from `bot.ts` for questions the bot doesn't understand. The rest of the app doesn't change.

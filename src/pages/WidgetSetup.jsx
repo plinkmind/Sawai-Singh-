@@ -1,0 +1,44 @@
+import { useState } from 'react';
+import { Copy, ExternalLink, Check } from 'lucide-react';
+
+export default function WidgetSetup() {
+  const origin = window.location.origin;
+  const snippet = `<script src="${origin}/widget.js" data-color="#6d28d9" data-label="Chat with us" defer></script>`;
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(snippet); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* ignore */ }
+  };
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>Website widget</h1>
+          <p className="muted">Add the PlinkMind chatbot to plinkmind.world (or any landing page).</p>
+        </div>
+        <a className="btn ghost" href="/chat" target="_blank" rel="noreferrer"><ExternalLink size={16} /> Test the chat</a>
+      </div>
+
+      <div className="card">
+        <h2 className="card-title">1. Copy this code</h2>
+        <pre className="code">{snippet}</pre>
+        <button className="btn primary" onClick={copy}>{copied ? <><Check size={16} /> Copied</> : <><Copy size={16} /> Copy code</>}</button>
+      </div>
+
+      <div className="card">
+        <h2 className="card-title">2. Paste it on your website</h2>
+        <ul className="steps">
+          <li>Paste the code just before the closing <code>&lt;/body&gt;</code> tag on every page (or in your site builder's “custom code / footer scripts” setting).</li>
+          <li>Change <code>data-color</code> to your brand colour and <code>data-label</code> to the button text.</li>
+          <li>Publish the site. A chat button appears in the bottom-right corner.</li>
+        </ul>
+      </div>
+
+      <div className="card">
+        <h2 className="card-title">3. Use it at events</h2>
+        <p className="muted">Make a QR code that opens <code>{origin}/chat?page=event-name</code> and print it at your booth. Visitors who scan it chat with the same bot, and the event name shows in the Inbox.</p>
+      </div>
+    </div>
+  );
+}
