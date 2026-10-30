@@ -237,3 +237,5 @@ body.widget-body { background: transparent; }
   .inbox:not(.has-active) .inbox-thread { display: none; }
   .bubble-row { max-width: 88%; }
 }
+/* logo: white tile so a dark or coloured logo stays visible on the dark sidebar and purple chat header */
+.logo-img { width: auto; max-width: 150px; object-fit: contain; background: #fff; border-radius: 8px; padding: 4px; flex-shrink: 0; }

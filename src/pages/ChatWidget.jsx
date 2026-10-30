@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Send, X } from 'lucide-react';
 import { CHAT_URL, SUPABASE_KEY } from '../lib/supabase';
-
+  import Logo from '../components/Logo';
 // Public chat page. Opened inside an iframe by public/widget.js on plinkmind.world,
 // or directly at /chat for testing.
 
@@ -99,7 +99,7 @@ export default function ChatWidget() {
   return (
     <div className={`widget ${embedded ? 'embedded' : 'standalone'}`}>
       <div className="widget-head">
-        <div className="brand-mark sm">P</div>
+          <Logo size={32} />
         <div>
           <b>PlinkMind</b>
           <div className="widget-sub"><span className="online" /> Usually replies instantly</div>

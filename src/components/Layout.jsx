@@ -4,7 +4,7 @@ import {
   LayoutDashboard, MessagesSquare, KanbanSquare, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-
+import Logo from '../components/Logo';
 const NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/inbox', label: 'Inbox', icon: MessagesSquare, badge: true },
