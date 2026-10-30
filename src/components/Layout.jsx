@@ -40,7 +40,7 @@ export default function Layout({ session }) {
     <div className="shell">
       <aside className={`sidebar ${open ? 'open' : ''}`}>
         <div className="brand">
-          <div className="brand-mark">P</div>
+            <Logo size={36} />
           <div>
             <div className="brand-name">PlinkMind</div>
             <div className="brand-sub">Sales & Marketing</div>
