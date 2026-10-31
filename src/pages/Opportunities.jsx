@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
-  Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe,
+  Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound,
 } from 'lucide-react';
 import { supabase, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
 import { draftFor, ALERT_IDEAS } from '../finder/drafts';
-import { PLATFORMS } from '../finder/platforms';
+import { PLATFORMS, API_TEMPLATES } from '../finder/platforms';
 
 const TABS = [
   { key: 'new', label: 'New' },
@@ -92,6 +92,7 @@ const sourceFields = [
     { value: 'webpage', label: 'Website page (watch for new items)' },
     { value: 'rss', label: 'Google Alert / RSS feed' },
     { value: 'freelancer', label: 'Freelancer.com search' },
+    { value: 'api', label: 'API (with your API key)' },
   ] },
   { key: 'url', label: 'Address', type: 'url', placeholder: 'https://…' },
   { key: 'follow', label: 'Also read each new item\'s own page (better matching for challenges / tenders)', type: 'checkbox' },
@@ -99,6 +100,99 @@ const sourceFields = [
   { key: 'offering_id', label: 'Usually about this offering (optional)', type: 'select' },
   { key: 'active', label: 'Active — check this source automatically', type: 'checkbox' },
 ];
+
+// ───────────── API source form ─────────────
+function ApiForm({ editing, setEditing }) {
+  const api = editing.api ?? {};
+  const setApi = (k, v) => setEditing((p) => ({ ...p, api: { ...(p.api ?? {}), [k]: v } }));
+  const setMap = (k, v) => setEditing((p) => ({ ...p, api: { ...(p.api ?? {}), map: { ...(p.api?.map ?? {}), [k]: v } } }));
+  const [adv, setAdv] = useState(false);
+  const tpl = API_TEMPLATES.find((t) => t.id === (api.template ?? 'custom')) ?? API_TEMPLATES[0];
+
+  const useTemplate = (id) => {
+    const t = API_TEMPLATES.find((x) => x.id === id);
+    setEditing((p) => ({
+      ...p,
+      name: p.name || t.name,
+      url: t.url,
+      api: { ...(p.api ?? {}), template: id, method: 'GET', auth: t.auth, auth_name: t.auth_name, every_hours: t.every_hours, url_template: t.url_template ?? '' },
+    }));
+  };
+
+  return (
+    <div className="api-form">
+      <label className="field">
+        <span>Platform</span>
+        <select value={api.template ?? 'custom'} onChange={(e) => useTemplate(e.target.value)}>
+          {API_TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+        <small className="muted">{tpl.hint}</small>
+      </label>
+      <label className="field">
+        <span>API address</span>
+        <input value={editing.url ?? ''} placeholder="https://api.example.com/search?q={query}" onChange={(e) => setEditing((p) => ({ ...p, url: e.target.value }))} />
+        <small className="muted">Put <code>{'{query}'}</code> where the search words go.</small>
+      </label>
+      <label className="field">
+        <span><KeyRound size={13} className="inline-icon" /> API key</span>
+        <input type="password" autoComplete="new-password" value={editing.secret ?? ''}
+          placeholder={api.has_key ? '•••••••• key saved — leave empty to keep it' : 'Paste your API key'}
+          onChange={(e) => setEditing((p) => ({ ...p, secret: e.target.value }))} />
+        <small className="muted">Stored on the server only. It is never shown again in the app.</small>
+      </label>
+      <label className="field">
+        <span>Search words</span>
+        <input value={editing.query ?? ''} placeholder="Leave empty to use your offerings — or e.g. VR lab tender, drone survey"
+          onChange={(e) => setEditing((p) => ({ ...p, query: e.target.value }))} />
+        <small className="muted">Comma = separate searches (up to 5 per check).</small>
+      </label>
+      <div className="form-grid">
+        <label className="field">
+          <span>Where the key goes</span>
+          <select value={api.auth ?? 'header'} onChange={(e) => setApi('auth', e.target.value)}>
+            <option value="header">In a header</option>
+            <option value="bearer">Authorization: Bearer</option>
+            <option value="query">In the address (?name=key)</option>
+            <option value="none">No key needed</option>
+          </select>
+        </label>
+        {['header', 'query'].includes(api.auth ?? 'header') && (
+          <label className="field">
+            <span>{(api.auth ?? 'header') === 'header' ? 'Header name' : 'Parameter name'}</span>
+            <input value={api.auth_name ?? ''} placeholder={(api.auth ?? 'header') === 'header' ? 'X-API-Key' : 'api_key'} onChange={(e) => setApi('auth_name', e.target.value)} />
+          </label>
+        )}
+        <label className="field">
+          <span>Check every (hours)</span>
+          <input type="number" min={1} max={168} value={api.every_hours ?? 3} onChange={(e) => setApi('every_hours', Number(e.target.value) || 3)} />
+        </label>
+      </div>
+
+      <button type="button" className="link-btn" onClick={() => setAdv((v) => !v)}>
+        <ChevronDown size={14} className="inline-icon" /> Advanced (found automatically — change only if the test shows wrong fields)
+      </button>
+      {adv && (
+        <div className="form-grid" style={{ marginTop: 10 }}>
+          <label className="field"><span>Method</span>
+            <select value={api.method ?? 'GET'} onChange={(e) => setApi('method', e.target.value)}><option>GET</option><option>POST</option></select>
+          </label>
+          <label className="field"><span>List of results is at</span><input value={api.items_path ?? ''} placeholder="e.g. articles or data.items" onChange={(e) => setApi('items_path', e.target.value)} /></label>
+          <label className="field"><span>Title field</span><input value={api.map?.title ?? ''} placeholder="auto" onChange={(e) => setMap('title', e.target.value)} /></label>
+          <label className="field"><span>Link field</span><input value={api.map?.url ?? ''} placeholder="auto" onChange={(e) => setMap('url', e.target.value)} /></label>
+          <label className="field"><span>Description field</span><input value={api.map?.summary ?? ''} placeholder="auto" onChange={(e) => setMap('summary', e.target.value)} /></label>
+          <label className="field"><span>Date field</span><input value={api.map?.date ?? ''} placeholder="auto" onChange={(e) => setMap('date', e.target.value)} /></label>
+          <label className="field"><span>Budget / value field</span><input value={api.map?.budget ?? ''} placeholder="auto" onChange={(e) => setMap('budget', e.target.value)} /></label>
+          <label className="field"><span>Link template (if items have no link)</span><input value={api.url_template ?? ''} placeholder="https://site.com/item/{id}" onChange={(e) => setApi('url_template', e.target.value)} /></label>
+          {(api.method ?? 'GET') === 'POST' && (
+            <label className="field" style={{ gridColumn: '1 / -1' }}><span>POST body (JSON)</span>
+              <textarea rows={3} value={api.body ?? ''} placeholder='{"keyword": "{query}"}' onChange={(e) => setApi('body', e.target.value)} />
+            </label>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Sources({ offerings }) {
   const [rows, setRows] = useState([]);
@@ -151,6 +245,7 @@ function Sources({ offerings }) {
 
   const connect = async (p) => {
     if (p.preset === 'any') { setEditing({ kind: 'webpage', active: true, follow: false, name: '' }); return; }
+    if (p.preset === 'api') { setEditing({ kind: 'api', active: true, name: '', url: 'https://', api: { template: 'custom', method: 'GET', auth: 'header', auth_name: 'X-API-Key', every_hours: 3 } }); return; }
     const existing = rows.find((r) => r.preset === p.preset);
     if (existing) { test(existing); return; }
     const { data, error } = await supabase.from('opportunity_sources')
@@ -168,19 +263,32 @@ function Sources({ offerings }) {
   const save = async (e) => {
     e.preventDefault();
     setError('');
-    const { id, created_at, last_fetched_at, last_found, last_error, ...f } = editing;
+    const { id, created_at, last_fetched_at, last_found, last_error, secret, ...f } = editing;
     if (f.kind !== 'freelancer' && !/^https?:\/\//.test(f.url ?? '')) return setError('Paste the address (starts with https://).');
+    if (f.kind === 'api' && !/^https:\/\/[^/]+\.[^/]+/.test(f.url ?? '')) return setError('Paste the full API address (starts with https://).');
     if (f.kind === 'freelancer' && !f.query?.trim()) return setError('Add search words.');
-    const res = id ? await supabase.from('opportunity_sources').update(f).eq('id', id) : await supabase.from('opportunity_sources').insert(f);
+    if (f.kind === 'api' && !f.name?.trim()) f.name = API_TEMPLATES.find((t) => t.id === f.api?.template)?.name ?? 'API source';
+    if (f.kind === 'api' && !id) f.preset = 'api';
+    const res = id
+      ? await supabase.from('opportunity_sources').update(f).eq('id', id).select().single()
+      : await supabase.from('opportunity_sources').insert(f).select().single();
     if (res.error) return setError(res.error.message);
+    if (f.kind === 'api' && secret?.trim()) {
+      try { await invoke('finder', { action: 'save_secret', source_id: res.data.id, secret: secret.trim() }); }
+      catch (err) { return setError(`Saved, but the key could not be stored: ${err.message}`); }
+    }
     setEditing(null);
-    load();
+    await load();
+    if (f.kind === 'api') test(res.data);
   };
 
   const test = async (src) => {
     setTesting({ src, loading: true });
     try {
-      const r = await invoke('finder', { action: 'test', kind: src.kind, url: src.url, query: src.query, offering_id: src.offering_id, follow: src.follow });
+      const r = await invoke('finder', {
+        action: 'test', kind: src.kind, url: src.url, query: src.query, offering_id: src.offering_id, follow: src.follow,
+        api: src.api, source_id: src.id, secret: src.secret || undefined,
+      });
       setTesting({ src, result: r });
     } catch (err) {
       setTesting({ src, error: err.message });
@@ -197,7 +305,7 @@ function Sources({ offerings }) {
   const opts = { offering_id: offerings.map((o) => ({ value: o.id, label: o.name })) };
   const autoRows = rows.filter((r) => r.auto);
   const ownRows = rows.filter((r) => !r.auto);
-  const connected = new Set(rows.filter((r) => r.preset).map((r) => r.preset));
+  const connected = new Set(rows.filter((r) => r.preset && r.preset !== 'api' && r.preset !== 'any').map((r) => r.preset));
   const byOffering = offerings
     .map((o) => ({ o, list: autoRows.filter((r) => r.offering_id === o.id) }))
     .filter((g) => g.list.length);
@@ -283,12 +391,13 @@ function Sources({ offerings }) {
         {ownRows.map((s) => (
           <div key={s.id} className="card item-card">
             <div className="item-top">
-              <span className="tag">{s.kind === 'freelancer' ? 'Freelancer.com' : s.kind === 'webpage' ? (s.preset && s.preset !== 'any' ? 'Platform' : 'Website page') : 'Google Alert / RSS'}</span>
+              <span className="tag">{s.kind === 'api' ? 'API' : s.kind === 'freelancer' ? 'Freelancer.com' : s.kind === 'webpage' ? (s.preset && s.preset !== 'any' ? 'Platform' : 'Website page') : 'Google Alert / RSS'}</span>
+              {s.kind === 'api' && <span className={`tag ${s.api?.has_key || s.api?.auth === 'none' ? 'green-tag' : 'warn-tag'}`}>{s.api?.auth === 'none' ? 'No key needed' : s.api?.has_key ? 'Key saved' : 'Key missing'}</span>}
               {s.follow && <span className="tag muted-tag">Reads item pages</span>}
               {!s.active && <span className="tag muted-tag">Paused</span>}
             </div>
             <h3>{s.name}</h3>
-            <p className="small muted ellipsis" title={s.url || s.query}>{s.kind === 'freelancer' ? `Search: ${s.query}` : s.url}</p>
+            <p className="small muted ellipsis" title={s.url || s.query}>{s.kind === 'freelancer' ? `Search: ${s.query}` : s.kind === 'api' ? `${(s.url ?? '').split('?')[0]}${s.query ? ` · ${s.query}` : ''}` : s.url}</p>
             {offName(s.offering_id) && <p className="small muted">About: {offName(s.offering_id)}</p>}
             <p className="small">
               {s.last_fetched_at ? <>Checked {timeAgo(s.last_fetched_at)} · {s.last_found ?? 0} new</> : <span className="muted">Not checked yet</span>}
@@ -327,21 +436,27 @@ function Sources({ offerings }) {
       </div>}
 
       {editing && (
-        <Modal title={editing.id ? 'Edit source' : 'Add source'} onClose={() => setEditing(null)}
+        <Modal wide={editing.kind === 'api'} title={editing.kind === 'api' ? (editing.id ? 'Edit API' : 'Connect an API') : editing.id ? 'Edit source' : 'Add source'} onClose={() => setEditing(null)}
           footer={<>
             <button className="btn ghost" type="button" onClick={() => setEditing(null)}>Cancel</button>
             <button className="btn primary" form="source-form">Save</button>
           </>}>
           <form id="source-form" onSubmit={save}>
             {sourceFields
-              .filter((f) => !(f.key === 'url' && editing.kind === 'freelancer') && !(f.key === 'query' && editing.kind !== 'freelancer')
+              .filter((f) => !(f.key === 'url' && ['freelancer', 'api'].includes(editing.kind)) && !(f.key === 'query' && editing.kind !== 'freelancer')
                 && !(f.key === 'follow' && editing.kind !== 'webpage'))
               .map((f) => (
                 <Field key={f.key} field={f} value={editing[f.key]} options={opts[f.key]}
                   onChange={(k, v) => setEditing((p) => ({ ...p, [k]: v }))} />
               ))}
+            {editing.kind === 'api' && <ApiForm editing={editing} setEditing={setEditing} />}
             {error && <div className="error">{error}</div>}
           </form>
+          {editing.kind === 'api' && (
+            <button type="button" className="btn sm" style={{ marginTop: 4 }} onClick={() => test({ ...editing, name: editing.name || 'API' })}>
+              <FlaskConical size={14} /> Test before saving
+            </button>
+          )}
         </Modal>
       )}
 
@@ -360,7 +475,15 @@ function Sources({ offerings }) {
                   </li>
                 ))}
               </ul>
-              {testing.result.total === 0 && <p className="small muted">The feed is empty right now. Google Alerts only lists new results after the alert is created.</p>}
+              {testing.result.detected && (
+                <p className="small muted">
+                  Read the list at <code>{testing.result.detected.items_path || '(top level)'}</code> ({testing.result.detected.total} results) · title: <code>{testing.result.detected.map.title || '—'}</code> · link: <code>{testing.result.detected.map.url || 'template'}</code> · description: <code>{testing.result.detected.map.summary || '—'}</code> · date: <code>{testing.result.detected.map.date || '—'}</code>
+                </p>
+              )}
+              {testing.result.unmatched?.length > 0 && (
+                <p className="small muted">Results came in but none matched your offerings yet, e.g.: {testing.result.unmatched.slice(0, 3).map((t) => `"${t}"`).join(', ')}. Try more specific search words.</p>
+              )}
+              {testing.result.total === 0 && <p className="small muted">Nothing came back right now. For Google Alerts, new results appear only after the alert is created; for APIs, try other search words.</p>}
             </>
           )}
         </Modal>

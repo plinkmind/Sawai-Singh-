@@ -11,7 +11,7 @@ What you get:
 
 ## Step 1 — Database (2 min)
 
-Supabase → **SQL Editor** → paste and run `supabase/migrations/005_finder_calls.sql`, then `007_auto_sources.sql`, then `008_connectors.sql`.
+Supabase → **SQL Editor** → paste and run `supabase/migrations/005_finder_calls.sql`, then `007_auto_sources.sql`, then `008_connectors.sql`, then `009_api_sources.sql`.
 (Run 001–004 first if you haven't.)
 
 ## Step 2 — Brevo email account (10 min)
@@ -38,7 +38,7 @@ Supabase → **Edge Functions**. For each function, paste every file from its fo
 | Function | Files (from `supabase/functions/…`) |
 | --- | --- |
 | `chat` (update) | `chat/index.ts`, `chat/bot.ts` |
-| `finder` (new) | `finder/index.ts`, `finder/feeds.ts`, `finder/match.ts`, `finder/auto.ts`, `finder/web.ts` |
+| `finder` (new) | `finder/index.ts`, `finder/feeds.ts`, `finder/match.ts`, `finder/auto.ts`, `finder/web.ts`, `finder/api.ts` |
 | `notify` (new) | `notify/index.ts` |
 
 With the CLI instead:
@@ -69,6 +69,17 @@ On the **Calls** page, click **Turn on desktop alerts** so popups also show when
 2. **Opportunities → Sources → Connect a platform**: click **Connect** on iDEX, CPPP and Defence eProcurement. Each runs a test straight away and shows what it found.
    - If a platform says *robots.txt does not allow…* or *No items found*, that site blocks automatic reading or loads its list with JavaScript; it can't be used, and the others keep working.
 3. In **Bot knowledge**, **Add to Leads automatically from match %** (default 70): strong matches go straight into your Leads pipeline.
+
+## Step 7b — Connect any platform's API (optional)
+
+**Opportunities → Sources → Connect an API**:
+1. Pick a ready platform (GNews, NewsAPI, SerpApi, Freelancer with token) or **Custom API**.
+2. Paste your **API key**. It is stored on the server only; the app shows just "Key saved".
+3. Search words: leave empty to use your offerings, or type e.g. `VR lab tender, drone survey`.
+4. **Test before saving** shows what the API returns and which fields were used. Then **Save**.
+- **Check every (hours)** keeps free API plans within their limits.
+- Custom APIs: put `{query}` in the address where the search words go. If the test shows wrong fields, set them under **Advanced**.
+- Check each provider's plan and terms (some free plans are for testing only).
 
 ## Step 8 — Automatic searches
 

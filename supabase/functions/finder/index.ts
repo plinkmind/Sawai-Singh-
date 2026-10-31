@@ -6,9 +6,10 @@
 //   • automatic — built from your Offerings: Bing News + Freelancer.com searches (auto.ts)
 //   • connected platforms — public listing pages watched for new items: iDEX challenges, tender portals… (web.ts)
 //   • your own — Google Alerts / any RSS feed
+//   • APIs — any platform's JSON API with your API key (api.ts); keys are stored server-side only
 //
 // Deploy: supabase functions deploy finder --no-verify-jwt
-//         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts)
+//         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts)
 // Secret: CRON_SECRET (same text used in 006_schedule.sql)
 //
 // Actions (POST JSON):
@@ -16,12 +17,14 @@
 //   { action: "sync" }                             → rebuild automatic sources from Offerings (team member)
 //   { action: "test", kind, url?, query?, follow? } → preview what a source would find (team member)
 //   { action: "import_site", url }                  → read your website and suggest offerings (team member)
+//   { action: "save_secret", source_id, secret }    → store / remove an API key for an API source (team member)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { fetchFeed, fetchFreelancer, type FoundItem } from "./feeds.ts";
 import { extractContacts, scoreItem } from "./match.ts";
 import { wantedSources } from "./auto.ts";
 import { extractListing, fetchHtml, importSite, pageText } from "./web.ts";
+import { fetchApi, type ApiConfig } from "./api.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -53,8 +56,37 @@ const normTitle = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").tri
 const dedupeKey = (src: any, i: FoundItem) => (src.kind === "webpage" ? `${host(i.url)}|${normTitle(i.title)}` : i.url);
 
 // ───────────── reading one source ─────────────
+// search words for an API: the source's own words (comma = separate searches), else one per offering
 // deno-lint-ignore no-explicit-any
-async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean } = {}): Promise<FoundItem[]> {
+function apiQueries(src: any, offerings: any[]): string[] {
+  const own = String(src.query ?? "").split(",").map((q) => q.trim()).filter(Boolean);
+  if (own.length) return own.slice(0, 5);
+  if (!String(src.url ?? "").includes("{query}")) return [""];
+  const fromOfferings = offerings.map((o) => String(o.keywords ?? "").split(",")[0]?.trim() || String(o.category ?? o.name ?? "").trim());
+  return [...new Set(fromOfferings.filter(Boolean))].slice(0, 5);
+}
+
+// deno-lint-ignore no-explicit-any
+async function readApi(src: any, offerings: any[], secretOverride?: string | null) {
+  let secret = secretOverride ?? null;
+  if (!secret && src.id && src.id !== "test") {
+    const { data } = await db.from("source_secrets").select("secret").eq("source_id", src.id).maybeSingle();
+    secret = data?.secret ?? null;
+  }
+  const all = new Map<string, FoundItem>();
+  // deno-lint-ignore no-explicit-any
+  let detected: any = null;
+  for (const q of apiQueries(src, offerings)) {
+    const r = await fetchApi(String(src.url ?? ""), (src.api ?? {}) as ApiConfig, secret, q);
+    detected = detected ?? r.detected;
+    for (const it of r.items) if (!all.has(it.url)) all.set(it.url, it);
+  }
+  return { items: [...all.values()], detected };
+}
+
+// deno-lint-ignore no-explicit-any
+async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean; offerings?: any[] } = {}): Promise<FoundItem[]> {
+  if (src.kind === "api") return (await readApi(src, opts.offerings ?? [])).items;
   if (src.kind === "freelancer") {
     if (!src.query?.trim()) throw new Error("Add search words for this Freelancer source");
     return await fetchFreelancer(src.query.trim());
@@ -160,7 +192,12 @@ async function autoLeads(rows: any[], offerings: any[], threshold: number) {
 async function run() {
   const { offerings, minScore, autoOn, autoLeadScore } = await loadBasics();
   const sync = await syncAutoSources(offerings, autoOn).catch((e) => ({ error: String(e?.message ?? e) }));
-  const { data: sources } = await db.from("opportunity_sources").select("*").eq("active", true);
+  const { data: allSources } = await db.from("opportunity_sources").select("*").eq("active", true);
+  // API sources can be checked less often, to stay inside the API plan's limits
+  const sources = (allSources ?? []).filter((x) => {
+    const every = Number(x.kind === "api" ? x.api?.every_hours : 0) || 0;
+    return !every || !x.last_fetched_at || Date.now() - new Date(x.last_fetched_at).getTime() >= every * 3600000 - 10 * 60000;
+  });
   let added = 0;
   let leadsMade = 0;
   const report: { source: string; found: number; saved: number; error?: string }[] = [];
@@ -170,7 +207,7 @@ async function run() {
   for (let b = 0; b < list.length; b += 6) {
     await Promise.all(list.slice(b, b + 6).map(async (src) => {
       try {
-        const raw = await fetchSource(src);
+        const raw = await fetchSource(src, { offerings });
         const items = score(raw, offerings, src.offering_id, minScore);
         let saved = 0;
         if (items.length) {
@@ -239,16 +276,39 @@ Deno.serve(async (req) => {
 
     if (body?.action === "test") {
       const { offerings, minScore } = await loadBasics();
-      const items = await fetchSource(
-        { id: "test", kind: body.kind, url: body.url, query: body.query, follow: !!body.follow },
-        { useSeen: false, follow: !!body.follow },
-      );
+      const src = { id: body.source_id || "test", kind: body.kind, url: body.url, query: body.query, follow: !!body.follow, api: body.api ?? {} };
+      let items: FoundItem[];
+      // deno-lint-ignore no-explicit-any
+      let detected: any = null;
+      if (body.kind === "api") {
+        const r = await readApi(src, offerings, typeof body.secret === "string" && body.secret ? body.secret : null);
+        items = r.items;
+        detected = r.detected;
+      } else {
+        items = await fetchSource(src, { useSeen: false, follow: !!body.follow, offerings });
+      }
       const scored = score(items, offerings, body.offering_id ?? null, 0);
       return json({
         total: items.length,
         matching: scored.filter((i) => i.score >= minScore).length,
+        detected,
         preview: scored.slice(0, 10).map((i) => ({ title: i.title, url: i.url, score: i.score, matched: i.matched })),
+        unmatched: items.length && !scored.length ? items.slice(0, 5).map((i) => i.title) : [],
       });
+    }
+
+    if (body?.action === "save_secret") {
+      const { data: src } = await db.from("opportunity_sources").select("id, api").eq("id", body.source_id).maybeSingle();
+      if (!src) return json({ error: "Source not found" }, 404);
+      const secret = typeof body.secret === "string" ? body.secret.trim() : "";
+      if (secret) {
+        if (secret.length > 4000) return json({ error: "Key is too long" }, 400);
+        await db.from("source_secrets").upsert({ source_id: src.id, secret, updated_at: new Date().toISOString() });
+      } else {
+        await db.from("source_secrets").delete().eq("source_id", src.id);
+      }
+      await db.from("opportunity_sources").update({ api: { ...(src.api ?? {}), has_key: !!secret } }).eq("id", src.id);
+      return json({ ok: true, has_key: !!secret });
     }
 
     if (body?.action === "import_site") {

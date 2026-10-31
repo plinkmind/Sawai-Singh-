@@ -30,6 +30,15 @@ export const PLATFORMS = [
     tags: ['Defence', 'Tenders'],
   },
   {
+    preset: 'api',
+    name: 'Connect an API',
+    blurb: 'Use any platform that gives you an API key (news, search, tender or job APIs). Paste the key; results are matched to your offerings.',
+    kind: 'api',
+    url: '',
+    follow: false,
+    tags: ['API key', 'Any platform'],
+  },
+  {
     preset: 'any',
     name: 'Any website page',
     blurb: 'Watch any public page that lists tenders, challenges, requirements or projects. New items are matched to your offerings.',
@@ -37,5 +46,47 @@ export const PLATFORMS = [
     url: '',
     follow: false,
     tags: ['Custom'],
+  },
+];
+
+// Ready-made API settings. Pick one in "Connect an API", paste your key, and test.
+// {query} in the address is replaced by your search words (one search per comma).
+// Check each provider's plan and terms: some free plans are for testing only or have daily limits.
+export const API_TEMPLATES = [
+  {
+    id: 'custom',
+    name: 'Custom API',
+    hint: 'Any API that returns JSON. Put {query} in the address where the search words go.',
+    url: 'https://',
+    auth: 'header', auth_name: 'X-API-Key', every_hours: 3,
+  },
+  {
+    id: 'gnews',
+    name: 'GNews (news search)',
+    hint: 'News articles from many sources. Free plan has a daily request limit. Get a key at gnews.io.',
+    url: 'https://gnews.io/api/v4/search?q={query}&lang=en&country=in&max=25&sortby=publishedAt',
+    auth: 'query', auth_name: 'apikey', every_hours: 6,
+  },
+  {
+    id: 'newsapi',
+    name: 'NewsAPI.org (news search)',
+    hint: 'News search. Note: the free Developer plan is for development only; production use needs a paid plan.',
+    url: 'https://newsapi.org/v2/everything?q={query}&language=en&sortBy=publishedAt&pageSize=50',
+    auth: 'header', auth_name: 'X-Api-Key', every_hours: 6,
+  },
+  {
+    id: 'serpapi',
+    name: 'SerpApi (Google results)',
+    hint: 'Google search results through SerpApi. Small free plan, so it is checked once a day.',
+    url: 'https://serpapi.com/search.json?engine=google&q={query}&gl=in&hl=en&num=20',
+    auth: 'query', auth_name: 'api_key', every_hours: 24,
+  },
+  {
+    id: 'freelancer',
+    name: 'Freelancer.com (with your token)',
+    hint: 'Freelancer projects using your own OAuth token from the Freelancer developer portal.',
+    url: 'https://www.freelancer.com/api/projects/0.1/projects/active/?query={query}&limit=50&full_description=true',
+    auth: 'header', auth_name: 'freelancer-oauth-v1', every_hours: 3,
+    url_template: 'https://www.freelancer.com/projects/{seo_url}',
   },
 ];

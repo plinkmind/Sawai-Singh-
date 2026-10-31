@@ -354,3 +354,4 @@ body.widget-body { background: transparent; }
   background: linear-gradient(135deg, #f5f3ff, #eff6ff); border-color: #ddd6fe; }
 .draft { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; opacity: .6; }
 .draft.on { opacity: 1; border-color: #c4b5fd; }
+.api-form { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
