@@ -16,6 +16,16 @@ export const hero = {
   secondaryCta: 'Download the free toolkit',
 };
 
+// A/B test of the landing headline (Phase 4). Each visitor sees one variant, always the same one.
+// Results are on the Insights page. When a winner is clear, put it in hero.headline and set AB_TEST_ON = false.
+// Preview a variant without counting it: /schools?v=b
+export const AB_TEST_ON = true;
+export const headlineVariants = {
+  a: "Give your students lessons they'll never forget",
+  b: 'Make your hardest science chapters the ones students understand best',
+  c: 'The VR classroom that parents talk about',
+};
+
 export const benefits = [
   { title: 'Abstract becomes visible', body: 'Students walk inside a cell, stand on Mars and watch a volcano erupt — and remember what they saw.' },
   { title: 'Mapped to your syllabus', body: 'Lessons follow the chapters you already teach, so they fit the timetable instead of fighting it.' },

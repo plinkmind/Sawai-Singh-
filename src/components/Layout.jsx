@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import {
-  LayoutDashboard, MessagesSquare, KanbanSquare, Send, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
+  LayoutDashboard, MessagesSquare, KanbanSquare, Send, TrendingUp, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import Logo from '../components/Logo';
@@ -11,6 +11,7 @@ const NAV = [
   { to: '/inbox', label: 'Inbox', icon: MessagesSquare, badge: true },
   { to: '/leads', label: 'Leads pipeline', icon: KanbanSquare },
   { to: '/outreach', label: 'Outreach', icon: Send },
+  { to: '/insights', label: 'Insights', icon: TrendingUp },
   { to: '/offerings', label: 'Offerings', icon: Boxes },
   { to: '/events', label: 'Events', icon: CalendarDays },
   { to: '/knowledge', label: 'Bot knowledge', icon: BookOpen },

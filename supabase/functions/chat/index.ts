@@ -243,6 +243,23 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Page view from a marketing page (for the Insights funnel and A/B test); one per visitor per page per 30 min
+    if (action === "view") {
+      const path = typeof body?.path === "string" ? body.path.slice(0, 100) : "";
+      if (!/^\/[\w\-\/]*$/.test(path)) return json({ error: "invalid path" }, 400);
+      const variant = typeof body?.variant === "string" && /^[a-z]$/.test(body.variant) ? body.variant : null;
+      const { count } = await db
+        .from("page_views")
+        .select("id", { count: "exact", head: true })
+        .eq("visitor_id", visitor_id)
+        .eq("path", path)
+        .gte("created_at", new Date(Date.now() - 30 * 60000).toISOString());
+      if ((count ?? 0) === 0) {
+        await db.from("page_views").insert({ visitor_id, path, ref: refFrom(page_url), variant });
+      }
+      return json({ ok: true });
+    }
+
     // Form on a marketing page (e.g. the schools toolkit download)
     if (action === "lead") {
       const f = body?.form ?? {};

@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { ArrowRight, PlayCircle } from 'lucide-react';
-import { MkHeader, MkFooter, ToolkitForm, useChatWidget, useSeo, bookDemo } from './shared';
+import { MkHeader, MkFooter, ToolkitForm, useChatWidget, useSeo, bookDemo, usePageView } from './shared';
 import { subjects } from './schoolsContent';
 
 // Cornerstone SEO article — primary keyword: "VR lab for schools in India"
@@ -41,6 +41,7 @@ function DemoBox() {
 
 export default function VrLabArticle() {
   useChatWidget();
+  usePageView(null);
   useSeo({
     title: "VR Lab for Schools in India: A Principal's Guide (2026)",
     description: 'How to set up a VR lab in your school: costs, syllabus fit, NEP 2020 alignment and a step-by-step plan. Free toolkit included.',

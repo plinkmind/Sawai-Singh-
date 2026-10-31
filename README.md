@@ -46,6 +46,7 @@ plinkmind-sales/
     ├── migrations/001_init.sql         # tables, security, starter offerings
     ├── migrations/002_builtin_bot.sql  # bot memory, buttons, starter FAQs
     ├── migrations/003_outreach.sql     # prospects + outreach log
+    ├── migrations/004_insights.sql     # page views, weekly reviews, insights() report
     └── functions/chat/
         ├── index.ts                    # receives messages, saves chats & leads
         └── bot.ts                      # PlinkMind's chatbot brain (edit freely)
@@ -59,7 +60,8 @@ plinkmind-sales/
 1. Create a free project at supabase.com.
 2. **SQL Editor** → paste `supabase/migrations/001_init.sql` → **Run**.
 3. **SQL Editor** → paste `supabase/migrations/002_builtin_bot.sql` → **Run**.
-   Then the same for `supabase/migrations/003_outreach.sql` (Outreach page).
+   Then the same for `supabase/migrations/003_outreach.sql` (Outreach page)
+   and `supabase/migrations/004_insights.sql` (Insights page), in that order.
 4. **Authentication → Sign In / Providers**: turn **off** "Allow new users to sign up".
 5. **Authentication → Users → Add user**: create a login for each team member.
 6. **Project Settings → API**: copy the **Project URL** and the **anon / publishable key**.
@@ -89,7 +91,11 @@ npm run dev
 ```
 Open http://localhost:5173 and sign in. Open http://localhost:5173/chat to talk to the bot.
 
-### 4. Deploy to Netlify (free)
+### 4. Deploy to Vercel (free)
+1. Push this folder to GitHub, then in Vercel **Add New → Project** and import it (Vite is detected; `vercel.json` handles page routing).
+2. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` under **Environment Variables**, then deploy.
+
+### Or deploy to Netlify (free)
 1. Push this folder to GitHub, then **Add new site → Import from Git** in Netlify (build settings come from `netlify.toml`).
 2. **Site configuration → Environment variables**: add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 3. Deploy.
@@ -107,6 +113,8 @@ In the app, open **Website widget**, copy the one-line script, and paste it befo
   2. Each day, open **Today**: copy the ready message, send it yourself (email, LinkedIn, or WhatsApp if they gave you their number), then click **Mark sent**. The next message is scheduled automatically.
   3. When they reply, click **They replied**: they're added to the Leads pipeline as Qualified.
   4. If anyone says no, click **Opted out**: they never appear again.
+- **Insights** (sidebar): the Phase 4 feedback loop — funnel (visitors → leads → demos → won), where leads come from, the landing headline A/B test with a winner check, outreach reply rates, automatic "what to fix next" hints, and the Monday weekly review checklist.
+- **Headline A/B test**: each `/schools` visitor sees headline A, B or C (set in `schoolsContent.js`). Preview one with `/schools?v=b` (previews aren't counted). When Insights names a winner, put it in `hero.headline` and set `AB_TEST_ON = false`.
 - Links in messages carry a tracking ref (`?ref=seq-a`), so leads who chat or download the toolkit from them are saved with source *outreach*.
 - Edit message wording in `src/outreach/sequences.js`. Set `SITE_URL` there if your public pages live on another domain.
 

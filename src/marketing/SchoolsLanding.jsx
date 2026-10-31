@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Eye, BookOpenCheck, Rocket, Users, ChevronDown, PlayCircle, Download, ArrowRight } from 'lucide-react';
-import { MkHeader, MkFooter, ToolkitForm, useChatWidget, useSeo, bookDemo } from './shared';
-import { hero, benefits, steps, subjects, stats, testimonials, faqs } from './schoolsContent';
+import { MkHeader, MkFooter, ToolkitForm, useChatWidget, useSeo, bookDemo, useVariant, usePageView } from './shared';
+import { hero, benefits, steps, subjects, stats, testimonials, faqs, AB_TEST_ON, headlineVariants } from './schoolsContent';
 
 const ICONS = [Eye, BookOpenCheck, Rocket, Users];
 
@@ -72,6 +72,9 @@ const FAQ_LD = {
 
 export default function SchoolsLanding() {
   useChatWidget();
+  const variant = useVariant('schools-headline', headlineVariants, AB_TEST_ON);
+  usePageView(AB_TEST_ON ? variant : null);
+  const headline = AB_TEST_ON ? headlineVariants[variant] : hero.headline;
   useSeo({
     title: 'VR & AR Learning for Schools in India | PlinkMind',
     description: 'Syllabus-mapped VR and AR lessons for Classes 6–10. Book a free demo lesson for one class or download the free NEP 2020 Experiential Learning Toolkit.',
@@ -86,7 +89,7 @@ export default function SchoolsLanding() {
         <div className="mk-wrap mk-hero-in">
           <div>
             <span className="mk-eyebrow">{hero.eyebrow}</span>
-            <h1>{hero.headline}</h1>
+            <h1>{headline}</h1>
             <p className="mk-lead">{hero.sub}</p>
             <div className="mk-ctas">
               <button className="mk-btn mk-btn-primary mk-btn-lg" onClick={bookDemo}><PlayCircle size={20} /> {hero.primaryCta}</button>

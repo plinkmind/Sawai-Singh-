@@ -19,6 +19,38 @@ export function useChatWidget() {
   }, []);
 }
 
+// Which A/B variant this visitor sees. Kept per browser; ?v=b previews one.
+export function useVariant(key, variants, enabled = true) {
+  const [variant] = useState(() => {
+    const keys = Object.keys(variants);
+    if (!enabled) return keys[0];
+    const forced = new URLSearchParams(window.location.search).get('v');
+    if (forced && keys.includes(forced)) return forced;
+    try {
+      const saved = localStorage.getItem(`pm_ab_${key}`);
+      if (saved && keys.includes(saved)) return saved;
+    } catch { /* storage blocked */ }
+    const pick = keys[Math.floor(Math.random() * keys.length)];
+    try { localStorage.setItem(`pm_ab_${key}`, pick); } catch { /* storage blocked */ }
+    return pick;
+  });
+  return variant;
+}
+
+// Counts this visit for the Insights page (previews with ?v= are not counted).
+export function usePageView(variant) {
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has('v')) return;
+    callChat({
+      action: 'view',
+      visitor_id: getVisitorId(),
+      page_url: window.location.href,
+      path: window.location.pathname,
+      ...(variant ? { variant } : {}),
+    }).catch(() => {});
+  }, [variant]);
+}
+
 // Page title + meta description (+ optional JSON-LD) for SEO.
 export function useSeo({ title, description, jsonLd }) {
   useEffect(() => {
