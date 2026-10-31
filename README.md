@@ -45,6 +45,7 @@ plinkmind-sales/
 └── supabase/
     ├── migrations/001_init.sql         # tables, security, starter offerings
     ├── migrations/002_builtin_bot.sql  # bot memory, buttons, starter FAQs
+    ├── migrations/003_outreach.sql     # prospects + outreach log
     └── functions/chat/
         ├── index.ts                    # receives messages, saves chats & leads
         └── bot.ts                      # PlinkMind's chatbot brain (edit freely)
@@ -58,6 +59,7 @@ plinkmind-sales/
 1. Create a free project at supabase.com.
 2. **SQL Editor** → paste `supabase/migrations/001_init.sql` → **Run**.
 3. **SQL Editor** → paste `supabase/migrations/002_builtin_bot.sql` → **Run**.
+   Then the same for `supabase/migrations/003_outreach.sql` (Outreach page).
 4. **Authentication → Sign In / Providers**: turn **off** "Allow new users to sign up".
 5. **Authentication → Users → Add user**: create a login for each team member.
 6. **Project Settings → API**: copy the **Project URL** and the **anon / publishable key**.
@@ -96,6 +98,17 @@ Open http://localhost:5173 and sign in. Open http://localhost:5173/chat to talk 
 In the app, open **Website widget**, copy the one-line script, and paste it before `</body>` on your website.
 
 ---
+
+## Marketing pages and outreach
+
+- **`/schools`** and **`/vr-lab-for-schools`**: public landing page and SEO article for schools, with the chatbot and the free toolkit form (downloads become leads). Edit their text in `src/marketing/schoolsContent.js`.
+- **Outreach** (sidebar): Phase 3 sequences for principals (A), coordinators (B) and school groups (C).
+  1. Add a prospect with a true personal hook. The role picks the sequence.
+  2. Each day, open **Today**: copy the ready message, send it yourself (email, LinkedIn, or WhatsApp if they gave you their number), then click **Mark sent**. The next message is scheduled automatically.
+  3. When they reply, click **They replied**: they're added to the Leads pipeline as Qualified.
+  4. If anyone says no, click **Opted out**: they never appear again.
+- Links in messages carry a tracking ref (`?ref=seq-a`), so leads who chat or download the toolkit from them are saved with source *outreach*.
+- Edit message wording in `src/outreach/sequences.js`. Set `SITE_URL` there if your public pages live on another domain.
 
 ## Before going live
 1. **Offerings**: rewrite the five starter offerings with real details. Add a price range only if you want the bot to share it.

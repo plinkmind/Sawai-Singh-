@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 // Your logo file in the public folder. Change this if your file has a different name.
-export const LOGO_SRC = '/favicon.svg';
+export const LOGO_SRC = '/logoplinkmind.jpeg';
 
 export default function Logo({ size = 36 }) {
   const [failed, setFailed] = useState(false);

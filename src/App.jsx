@@ -6,6 +6,7 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Inbox from './pages/Inbox';
 import Leads from './pages/Leads';
+import Outreach from './pages/Outreach';
 import Offerings from './pages/Offerings';
 import Events from './pages/Events';
 import Knowledge from './pages/Knowledge';
@@ -51,6 +52,7 @@ export default function App() {
           <Route index element={<Dashboard />} />
           <Route path="inbox" element={<Inbox />} />
           <Route path="leads" element={<Leads />} />
+          <Route path="outreach" element={<Outreach />} />
           <Route path="offerings" element={<Offerings />} />
           <Route path="events" element={<Events />} />
           <Route path="knowledge" element={<Knowledge />} />

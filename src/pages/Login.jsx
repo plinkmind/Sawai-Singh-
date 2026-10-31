@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { supabase } from '../lib/supabase';
 import Logo from '../components/Logo';
+
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -20,7 +21,7 @@ export default function Login() {
     <div className="center-screen login-bg">
       <form className="card narrow" onSubmit={submit}>
         <div className="brand" style={{ padding: 0, marginBottom: 20 }}>
-            <Logo size={36} />
+          <Logo size={36} />
           <div>
             <div className="brand-name" style={{ color: 'var(--text)' }}>PlinkMind</div>
             <div className="brand-sub">Sales & Marketing</div>

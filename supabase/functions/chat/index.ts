@@ -95,6 +95,18 @@ async function loadKnowledge(): Promise<Knowledge> {
 }
 
 // ───────────── Leads ─────────────
+// Tracking ref from the page a visitor came from: /schools?ref=seq-a or /chat?page=seq-a
+function refFrom(pageUrl?: string | null): string | null {
+  if (!pageUrl) return null;
+  if (/^[\w-]{2,40}$/.test(pageUrl)) return pageUrl;
+  try {
+    const r = new URL(pageUrl).searchParams.get("ref");
+    return r && /^[\w-]{1,40}$/.test(r) ? r : null;
+  } catch {
+    return null;
+  }
+}
+
 // deno-lint-ignore no-explicit-any
 async function getLead(conv: any) {
   if (!conv.lead_id) return null;
@@ -121,7 +133,14 @@ async function saveLead(conv: any, existing: any, patch: Record<string, unknown>
     const { data } = await db.from("leads").update(update).eq("id", existing.id).select().single();
     return data ?? existing;
   }
-  const { data, error } = await db.from("leads").insert({ ...update, source: source ?? conv.channel ?? "website" }).select().single();
+  const ref = refFrom(conv.page_url);
+  if (ref) update.notes = [update.notes, `Came from link ref: ${ref}`].filter(Boolean).join("\n");
+  const fromOutreach = !!ref && /^(seq-|dm|community)/.test(ref);
+  const { data, error } = await db
+    .from("leads")
+    .insert({ ...update, source: fromOutreach ? "outreach" : (source ?? conv.channel ?? "website") })
+    .select()
+    .single();
   if (error) {
     console.error(error);
     return null;
