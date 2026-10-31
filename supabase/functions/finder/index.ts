@@ -1,17 +1,27 @@
 // PlinkMind Sales — Opportunity Finder
-// Looks through your sources (Google Alerts / RSS feeds, Freelancer.com) for public needs that match
-// your offerings, scores them, and saves the good ones to the Opportunities page.
+// Finds public needs and tenders that match your offerings and puts them on the Opportunities page.
+// Strong matches become leads in the pipeline automatically.
 //
-// Deploy: supabase functions deploy finder --no-verify-jwt   (files: index.ts, feeds.ts, match.ts)
+// Sources:
+//   • automatic — built from your Offerings: Bing News + Freelancer.com searches (auto.ts)
+//   • connected platforms — public listing pages watched for new items: iDEX challenges, tender portals… (web.ts)
+//   • your own — Google Alerts / any RSS feed
+//
+// Deploy: supabase functions deploy finder --no-verify-jwt
+//         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts)
 // Secret: CRON_SECRET (same text used in 006_schedule.sql)
 //
 // Actions (POST JSON):
-//   { action: "run" }                       → check all active sources now (cron or a logged-in user)
-//   { action: "test", kind, url?, query? }  → preview what a source would find (logged-in user)
+//   { action: "run" }                              → sync automatic sources, check all active sources (cron or team member)
+//   { action: "sync" }                             → rebuild automatic sources from Offerings (team member)
+//   { action: "test", kind, url?, query?, follow? } → preview what a source would find (team member)
+//   { action: "import_site", url }                  → read your website and suggest offerings (team member)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { fetchFeed, fetchFreelancer, type FoundItem } from "./feeds.ts";
 import { extractContacts, scoreItem } from "./match.ts";
+import { wantedSources } from "./auto.ts";
+import { extractListing, fetchHtml, importSite, pageText } from "./web.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -24,6 +34,7 @@ const json = (b: unknown, status = 200) =>
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const MAX_AGE_DAYS = 30;
+const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
 
 // Only the scheduler (secret header) or a signed-in team member may call this
 async function allowed(req: Request): Promise<boolean> {
@@ -34,14 +45,44 @@ async function allowed(req: Request): Promise<boolean> {
   return !!data?.user;
 }
 
+const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+const normTitle = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().slice(0, 200);
+
+// web pages may put session codes in their links, so their items are recognised by site + title
 // deno-lint-ignore no-explicit-any
-async function fetchSource(src: any): Promise<FoundItem[]> {
+const dedupeKey = (src: any, i: FoundItem) => (src.kind === "webpage" ? `${host(i.url)}|${normTitle(i.title)}` : i.url);
+
+// ───────────── reading one source ─────────────
+// deno-lint-ignore no-explicit-any
+async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean } = {}): Promise<FoundItem[]> {
   if (src.kind === "freelancer") {
     if (!src.query?.trim()) throw new Error("Add search words for this Freelancer source");
     return await fetchFreelancer(src.query.trim());
   }
-  if (!/^https?:\/\//i.test(src.url ?? "")) throw new Error("Add a feed address starting with https://");
-  return await fetchFeed(src.url.trim());
+  if (!/^https?:\/\//i.test(src.url ?? "")) throw new Error("Add an address starting with https://");
+  if (src.kind === "rss") return await fetchFeed(src.url.trim());
+
+  // webpage: every meaningful link on the listing page is an item
+  const items = extractListing(await fetchHtml(src.url.trim()), src.url.trim());
+  if (!items.length) throw new Error("No items found on this page (it may load its list with JavaScript)");
+
+  if (opts.follow ?? src.follow) {
+    // read the page of each NEW item, so the problem statement / tender text is matched too
+    let todo = items;
+    if (opts.useSeen !== false) {
+      const keys = items.map((i) => `${src.id}|${dedupeKey(src, i)}`);
+      const { data: seen } = await db.from("seen_items").select("key").in("key", keys.slice(0, 150));
+      const seenSet = new Set((seen ?? []).map((s) => s.key));
+      todo = items.filter((i) => !seenSet.has(`${src.id}|${dedupeKey(src, i)}`));
+    }
+    for (const it of todo.slice(0, FOLLOW_PER_SOURCE)) {
+      try {
+        if (host(it.url) !== host(src.url)) continue;
+        it.summary = `${it.summary} ${pageText(await fetchHtml(it.url))}`.slice(0, 2500);
+      } catch { /* keep the listing text */ }
+    }
+  }
+  return items;
 }
 
 // deno-lint-ignore no-explicit-any
@@ -58,59 +99,128 @@ function score(items: FoundItem[], offerings: any[], hint: string | null, minSco
     .sort((a, b) => b.score - a.score);
 }
 
-async function run() {
-  const [{ data: sources }, { data: offerings }, { data: s }] = await Promise.all([
-    db.from("opportunity_sources").select("*").eq("active", true),
-    db.from("offerings").select("id, name, category, keywords").eq("active", true),
-    db.from("bot_settings").select("finder_min_score").eq("id", 1).maybeSingle(),
+// ───────────── automatic sources ─────────────
+// deno-lint-ignore no-explicit-any
+async function syncAutoSources(offerings: any[], enabled: boolean) {
+  const { data: existing } = await db.from("opportunity_sources").select("id, auto_key").eq("auto", true);
+  const wanted = enabled ? wantedSources(offerings) : [];
+  const wantedKeys = new Set(wanted.map((w) => w.auto_key));
+  const have = new Set((existing ?? []).map((e) => e.auto_key));
+
+  const toAdd = wanted.filter((w) => !have.has(w.auto_key)).map((w) => ({ ...w, auto: true, active: true }));
+  if (toAdd.length) {
+    const { error } = await db.from("opportunity_sources").upsert(toAdd, { onConflict: "auto_key", ignoreDuplicates: true });
+    if (error) throw error;
+  }
+  const toRemove = (existing ?? []).filter((e) => !wantedKeys.has(e.auto_key)).map((e) => e.id);
+  if (toRemove.length) await db.from("opportunity_sources").delete().in("id", toRemove);
+  return { total: wanted.length, added: toAdd.length, removed: toRemove.length };
+}
+
+async function loadBasics() {
+  const [{ data: offerings }, { data: s }] = await Promise.all([
+    db.from("offerings").select("id, name, category, keywords, description, use_cases").eq("active", true),
+    db.from("bot_settings").select("finder_min_score, auto_sources, auto_lead_score").eq("id", 1).maybeSingle(),
   ]);
-  const minScore = s?.finder_min_score ?? 35;
+  return {
+    offerings: offerings ?? [],
+    minScore: s?.finder_min_score ?? 35,
+    autoOn: s?.auto_sources ?? true,
+    autoLeadScore: s?.auto_lead_score ?? 70,
+  };
+}
+
+// ───────────── strong matches → leads ─────────────
+// deno-lint-ignore no-explicit-any
+async function autoLeads(rows: any[], offerings: any[], threshold: number) {
+  if (!threshold || threshold <= 0) return 0;
+  let made = 0;
+  for (const r of rows.filter((x) => x.match_score >= threshold && !x.lead_id)) {
+    const off = offerings.find((o) => o.id === r.offering_id);
+    const { data: lead, error } = await db.from("leads").insert({
+      name: r.title.slice(0, 80),
+      organization: host(r.url) || r.source_name,
+      email: r.contact_email,
+      phone: r.contact_phone,
+      offering_id: r.offering_id,
+      interest: off?.name ?? null,
+      requirement: r.title,
+      stage: "new",
+      source: "finder",
+      score: Math.min(80, Math.round(r.match_score * 0.8)),
+      notes: `Found automatically (${r.match_score}% match) on ${r.source_name}\n${r.url}`,
+    }).select("id").single();
+    if (error) { console.error(error); continue; }
+    await db.from("opportunities").update({ lead_id: lead.id }).eq("id", r.id);
+    made++;
+  }
+  return made;
+}
+
+async function run() {
+  const { offerings, minScore, autoOn, autoLeadScore } = await loadBasics();
+  const sync = await syncAutoSources(offerings, autoOn).catch((e) => ({ error: String(e?.message ?? e) }));
+  const { data: sources } = await db.from("opportunity_sources").select("*").eq("active", true);
   let added = 0;
+  let leadsMade = 0;
   const report: { source: string; found: number; saved: number; error?: string }[] = [];
 
-  for (const src of sources ?? []) {
-    try {
-      const items = score(await fetchSource(src), offerings ?? [], src.offering_id, minScore);
-      let saved = 0;
-      if (items.length) {
-        const rows = items.slice(0, 40).map((i) => ({
-          source_id: src.id,
-          source_name: src.name,
-          url: i.url.slice(0, 1000),
-          title: i.title.slice(0, 300),
-          summary: i.summary || null,
-          published_at: i.published_at,
-          offering_id: i.offering_id,
-          match_score: i.score,
-          matched: i.matched,
-          contact_email: i.contact_email,
-          contact_phone: i.contact_phone,
-          budget: i.budget ?? null,
-        }));
-        // the same link is never saved twice (even from two sources)
-        const { data, error } = await db.from("opportunities").upsert(rows, { onConflict: "url", ignoreDuplicates: true }).select("id");
-        if (error) throw error;
-        saved = data?.length ?? 0;
+  // check up to 6 sources at the same time
+  const list = sources ?? [];
+  for (let b = 0; b < list.length; b += 6) {
+    await Promise.all(list.slice(b, b + 6).map(async (src) => {
+      try {
+        const raw = await fetchSource(src);
+        const items = score(raw, offerings, src.offering_id, minScore);
+        let saved = 0;
+        if (items.length) {
+          const rows = items.slice(0, 40).map((i) => ({
+            source_id: src.id,
+            source_name: src.name,
+            url: i.url.slice(0, 1000),
+            dedupe_key: dedupeKey(src, i).slice(0, 1000),
+            title: i.title.slice(0, 300),
+            summary: i.summary?.slice(0, 1500) || null,
+            published_at: i.published_at,
+            offering_id: i.offering_id,
+            match_score: i.score,
+            matched: i.matched,
+            contact_email: i.contact_email,
+            contact_phone: i.contact_phone,
+            budget: i.budget ?? null,
+          }));
+          // the same item is never saved twice (even from two sources)
+          const { data, error } = await db.from("opportunities")
+            .upsert(rows, { onConflict: "dedupe_key", ignoreDuplicates: true })
+            .select("id, title, url, source_name, offering_id, match_score, contact_email, contact_phone, lead_id");
+          if (error) throw error;
+          saved = data?.length ?? 0;
+          leadsMade += await autoLeads(data ?? [], offerings, autoLeadScore);
+        }
+        // remember every item looked at on web pages, so their pages aren't read again next time
+        if (src.kind === "webpage" && raw.length) {
+          await db.from("seen_items").upsert(raw.map((i) => ({ key: `${src.id}|${dedupeKey(src, i)}`.slice(0, 1000) })), { onConflict: "key", ignoreDuplicates: true });
+        }
+        added += saved;
+        await db.from("opportunity_sources").update({ last_fetched_at: new Date().toISOString(), last_found: saved, last_error: null }).eq("id", src.id);
+        report.push({ source: src.name, found: items.length, saved });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        await db.from("opportunity_sources").update({ last_fetched_at: new Date().toISOString(), last_error: msg.slice(0, 300) }).eq("id", src.id);
+        report.push({ source: src.name, found: 0, saved: 0, error: msg });
       }
-      added += saved;
-      await db.from("opportunity_sources").update({ last_fetched_at: new Date().toISOString(), last_found: saved, last_error: null }).eq("id", src.id);
-      report.push({ source: src.name, found: items.length, saved });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      await db.from("opportunity_sources").update({ last_fetched_at: new Date().toISOString(), last_error: msg.slice(0, 300) }).eq("id", src.id);
-      report.push({ source: src.name, found: 0, saved: 0, error: msg });
-    }
+    }));
   }
 
   if (added > 0) {
     await db.from("alerts").insert({
       kind: "info",
-      title: `${added} new ${added === 1 ? "opportunity" : "opportunities"} found`,
+      title: `${added} new ${added === 1 ? "opportunity" : "opportunities"} found${leadsMade ? `, ${leadsMade} added to Leads` : ""}`,
       body: "Open Opportunities to review and contact them.",
       link: "/opportunities",
     });
   }
-  return { added, report };
+  return { added, leads: leadsMade, report, sync };
 }
 
 Deno.serve(async (req) => {
@@ -122,19 +232,28 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     if (body?.action === "run") return json(await run());
 
+    if (body?.action === "sync") {
+      const { offerings, autoOn } = await loadBasics();
+      return json(await syncAutoSources(offerings, autoOn));
+    }
+
     if (body?.action === "test") {
-      const [{ data: offerings }, { data: s }] = await Promise.all([
-        db.from("offerings").select("id, name, category, keywords").eq("active", true),
-        db.from("bot_settings").select("finder_min_score").eq("id", 1).maybeSingle(),
-      ]);
-      const items = await fetchSource({ kind: body.kind, url: body.url, query: body.query });
-      const scored = score(items, offerings ?? [], body.offering_id ?? null, 0);
-      const minScore = s?.finder_min_score ?? 35;
+      const { offerings, minScore } = await loadBasics();
+      const items = await fetchSource(
+        { id: "test", kind: body.kind, url: body.url, query: body.query, follow: !!body.follow },
+        { useSeen: false, follow: !!body.follow },
+      );
+      const scored = score(items, offerings, body.offering_id ?? null, 0);
       return json({
         total: items.length,
         matching: scored.filter((i) => i.score >= minScore).length,
-        preview: scored.slice(0, 8).map((i) => ({ title: i.title, url: i.url, score: i.score, matched: i.matched })),
+        preview: scored.slice(0, 10).map((i) => ({ title: i.title, url: i.url, score: i.score, matched: i.matched })),
       });
+    }
+
+    if (body?.action === "import_site") {
+      if (typeof body.url !== "string" || body.url.length < 4) return json({ error: "Enter your website address" }, 400);
+      return json(await importSite(body.url.trim()));
     }
     return json({ error: "unknown action" }, 400);
   } catch (e) {

@@ -35,6 +35,8 @@ export function realLink(href: string): string {
   try {
     const u = new URL(href);
     if (u.hostname.endsWith("google.com") && u.pathname === "/url") return u.searchParams.get("url") ?? u.searchParams.get("q") ?? href;
+    // Bing News links go through bing.com/news/apiclick.aspx?...&url=REAL
+    if (u.hostname.endsWith("bing.com") && /apiclick/i.test(u.pathname)) return u.searchParams.get("url") ?? href;
     return href;
   } catch {
     return href;

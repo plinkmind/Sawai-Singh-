@@ -49,7 +49,9 @@ plinkmind-sales/
     ├── migrations/004_insights.sql     # page views, weekly reviews, insights() report
     ├── migrations/005_finder_calls.sql # opportunities, sources, calls, alerts, email log
     ├── migrations/006_schedule.sql     # runs finder every 3 h + call reminders (edit placeholders)
-    ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts)
+    ├── migrations/007_auto_sources.sql # finder builds its own searches from Offerings
+    ├── migrations/008_connectors.sql   # platform connectors (iDEX, tender portals), website import, auto leads
+    ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts, auto.ts, web.ts)
     ├── functions/notify/               # Brevo email + call reminders
     └── functions/chat/
         ├── index.ts                    # receives messages, saves chats & leads

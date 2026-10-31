@@ -2,7 +2,7 @@
 
 What you get:
 
-1. **Opportunities**: every 3 hours the app checks your sources (Google Alerts, RSS feeds, Freelancer.com) for public needs that match your offerings, gives each a match %, and lists them.
+1. **Opportunities**: every 3 hours the app searches Bing News and Freelancer.com automatically for every offering (no setup), plus any Google Alerts you add, scores each result by match % and lists them.
 2. **One-click email**: the app writes the email; you check it and click **Send** (through Brevo, from your company address). The opportunity becomes a lead.
 3. **Chatbot books calls**: the email's link opens your chatbot, which asks name and phone and offers real call times (Mon–Sat, India time). The call appears in **Calls**.
 4. **Alerts**: your team gets an email and an in-app popup (with sound) when a call is booked, and again 30 minutes before the call.
@@ -11,7 +11,7 @@ What you get:
 
 ## Step 1 — Database (2 min)
 
-Supabase → **SQL Editor** → paste and run `supabase/migrations/005_finder_calls.sql`.
+Supabase → **SQL Editor** → paste and run `supabase/migrations/005_finder_calls.sql`, then `007_auto_sources.sql`, then `008_connectors.sql`.
 (Run 001–004 first if you haven't.)
 
 ## Step 2 — Brevo email account (10 min)
@@ -38,7 +38,7 @@ Supabase → **Edge Functions**. For each function, paste every file from its fo
 | Function | Files (from `supabase/functions/…`) |
 | --- | --- |
 | `chat` (update) | `chat/index.ts`, `chat/bot.ts` |
-| `finder` (new) | `finder/index.ts`, `finder/feeds.ts`, `finder/match.ts` |
+| `finder` (new) | `finder/index.ts`, `finder/feeds.ts`, `finder/match.ts`, `finder/auto.ts`, `finder/web.ts` |
 | `notify` (new) | `notify/index.ts` |
 
 With the CLI instead:
@@ -63,12 +63,19 @@ This checks for opportunities every 3 hours and sends call reminders every 5 min
 
 On the **Calls** page, click **Turn on desktop alerts** so popups also show when the tab is in the background.
 
-## Step 7 — Add sources (5 min, then anytime)
+## Step 7 — Connect your website and platforms
 
-**Opportunities → Sources**:
-- Four Freelancer.com searches are already added.
-- Add Google Alerts: the page shows ready search phrases for each offering and the 4 steps (google.com/alerts → Show options → *Deliver to: RSS feed* → copy the RSS link → **Add source**).
-- Click **Test** on a source to see what it would find.
+1. **Offerings → Read my website**: enter plinkmind.world. The app reads your pages and suggests offerings with search keywords. Tick the right ones → **Add**.
+2. **Opportunities → Sources → Connect a platform**: click **Connect** on iDEX, CPPP and Defence eProcurement. Each runs a test straight away and shows what it found.
+   - If a platform says *robots.txt does not allow…* or *No items found*, that site blocks automatic reading or loads its list with JavaScript; it can't be used, and the others keep working.
+3. In **Bot knowledge**, **Add to Leads automatically from match %** (default 70): strong matches go straight into your Leads pipeline.
+
+## Step 8 — Automatic searches
+
+Open **Opportunities → Sources**. The app creates searches for every active offering by itself (Bing News + Freelancer.com), shown under **Automatic sources**. Nothing to paste.
+- More searches: add words in **Offerings → Finder keywords** (e.g. `smart class, atal tinkering`). They become sources on the next run, or click **Update from Offerings**.
+- Too noisy? Pause a search with the pause button, or raise the minimum match % in Bot knowledge.
+- Optional: add your own Google Alerts under **Your own sources**.
 
 Then click **Find now**.
 

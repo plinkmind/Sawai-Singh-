@@ -3,7 +3,7 @@
 // deno-lint-ignore-file no-explicit-any
 
 // Words that signal each offering. Keyed by words found in the offering's category/name.
-const DICT: { probe: string[]; words: string[] }[] = [
+export const DICT: { probe: string[]; words: string[] }[] = [
   {
     probe: ["education"],
     words: [
@@ -36,6 +36,14 @@ const DICT: { probe: string[]; words: string[] }[] = [
     ],
   },
   {
+    probe: ["defence"],
+    words: [
+      "defence", "defense", "army", "indian army", "navy", "indian navy", "air force", "iaf", "military", "armed forces", "drdo", "idex",
+      "disc", "ministry of defence", "dpsu", "soldier", "soldiers", "troops", "simulator", "simulators", "combat training",
+      "training simulator", "counter drone", "anti drone", "surveillance", "tactical", "battlefield", "weapon training",
+    ],
+  },
+  {
     probe: ["vr", "xr"],
     words: [
       "augmented reality", "virtual reality", "mixed reality", "ar app", "vr app", "ar filter", "webar",
@@ -51,6 +59,7 @@ const INTENT = [
   "procurement", "supply and installation", "supply installation", "vendor", "vendors", "looking for", "need a",
   "need an", "we need", "required", "requirement", "hiring", "seeking", "wanted", "budget", "proposal", "proposals",
   "contract", "agency", "freelancer", "developer needed", "build me", "build a", "create a", "make a",
+  "problem statement", "problem statements", "challenge", "grant", "solicits", "invites", "invited", "e-tender", "gem bid", "nit",
 ];
 
 // Words that usually mean news, reports or jobs — not a buyer

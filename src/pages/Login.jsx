@@ -12,7 +12,7 @@ export default function Login() {
     e.preventDefault();
     setBusy(true);
     setError('');
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
     if (error) setError(error.message);
     setBusy(false);
   };
@@ -31,11 +31,12 @@ export default function Login() {
         <p className="muted" style={{ marginTop: 0 }}>Accounts are created by the admin in Supabase.</p>
         <label className="field">
           <span>Email</span>
-          <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input type="email" required value={email} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username"
+            onChange={(e) => setEmail(e.target.value)} />
         </label>
         <label className="field">
           <span>Password</span>
-          <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <input type="password" required value={password} autoComplete="current-password" onChange={(e) => setPassword(e.target.value)} />
         </label>
         {error && <div className="error">{error}</div>}
         <button className="btn primary full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>

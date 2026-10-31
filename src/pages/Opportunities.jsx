@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
-  Phone, AtSign, Info,
+  Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe,
 } from 'lucide-react';
 import { supabase, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
 import { draftFor, ALERT_IDEAS } from '../finder/drafts';
+import { PLATFORMS } from '../finder/platforms';
 
 const TABS = [
   { key: 'new', label: 'New' },
@@ -87,8 +88,13 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
 // ───────────── Sources tab ─────────────
 const sourceFields = [
   { key: 'name', label: 'Name', required: true, placeholder: 'e.g. Google Alert · VR lab tender' },
-  { key: 'kind', label: 'Type', type: 'select', options: [{ value: 'rss', label: 'Google Alert / RSS feed' }, { value: 'freelancer', label: 'Freelancer.com search' }] },
-  { key: 'url', label: 'Feed address (for Google Alert / RSS)', type: 'url', placeholder: 'https://www.google.com/alerts/feeds/…' },
+  { key: 'kind', label: 'Type', type: 'select', options: [
+    { value: 'webpage', label: 'Website page (watch for new items)' },
+    { value: 'rss', label: 'Google Alert / RSS feed' },
+    { value: 'freelancer', label: 'Freelancer.com search' },
+  ] },
+  { key: 'url', label: 'Address', type: 'url', placeholder: 'https://…' },
+  { key: 'follow', label: 'Also read each new item\'s own page (better matching for challenges / tenders)', type: 'checkbox' },
   { key: 'query', label: 'Search words (for Freelancer)', placeholder: 'e.g. 360 virtual tour' },
   { key: 'offering_id', label: 'Usually about this offering (optional)', type: 'select' },
   { key: 'active', label: 'Active — check this source automatically', type: 'checkbox' },
@@ -99,19 +105,71 @@ function Sources({ offerings }) {
   const [editing, setEditing] = useState(null);
   const [testing, setTesting] = useState(null);
   const [error, setError] = useState('');
+  const [autoOn, setAutoOn] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState('');
+  const [showOwn, setShowOwn] = useState(false);
 
   const load = async () => {
     const { data, error } = await supabase.from('opportunity_sources').select('*').order('created_at');
     if (error) setError(error.message);
     setRows(data ?? []);
   };
-  useEffect(() => { load(); }, []);
+
+  // build the automatic searches from Offerings (also happens on every finder run)
+  const sync = async (quiet) => {
+    setSyncing(true);
+    try {
+      const r = await invoke('finder', { action: 'sync' });
+      if (!quiet) setSyncMsg(`Automatic sources up to date: ${r.total} searches (${r.added} added, ${r.removed} removed).`);
+    } catch (err) {
+      if (!quiet) setSyncMsg(`Could not update: ${err.message}`);
+    } finally {
+      setSyncing(false);
+      load();
+    }
+  };
+
+  useEffect(() => {
+    (async () => {
+      const { data } = await supabase.from('bot_settings').select('auto_sources').eq('id', 1).maybeSingle();
+      const on = data?.auto_sources ?? true;
+      setAutoOn(on);
+      await load();
+      // first visit: create the automatic sources right away
+      const { count } = await supabase.from('opportunity_sources').select('id', { count: 'exact', head: true }).eq('auto', true);
+      if (on && !count) sync(true);
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toggleAuto = async () => {
+    const next = !autoOn;
+    setAutoOn(next);
+    await supabase.from('bot_settings').update({ auto_sources: next }).eq('id', 1);
+    sync();
+  };
+
+  const connect = async (p) => {
+    if (p.preset === 'any') { setEditing({ kind: 'webpage', active: true, follow: false, name: '' }); return; }
+    const existing = rows.find((r) => r.preset === p.preset);
+    if (existing) { test(existing); return; }
+    const { data, error } = await supabase.from('opportunity_sources')
+      .insert({ name: p.name, kind: p.kind, url: p.url, follow: p.follow, preset: p.preset, active: true }).select().single();
+    if (error) return setError(error.message);
+    await load();
+    test(data);
+  };
+
+  const togglePause = async (src) => {
+    await supabase.from('opportunity_sources').update({ active: !src.active }).eq('id', src.id);
+    load();
+  };
 
   const save = async (e) => {
     e.preventDefault();
     setError('');
     const { id, created_at, last_fetched_at, last_found, last_error, ...f } = editing;
-    if (f.kind === 'rss' && !/^https?:\/\//.test(f.url ?? '')) return setError('Paste the feed address (starts with https://).');
+    if (f.kind !== 'freelancer' && !/^https?:\/\//.test(f.url ?? '')) return setError('Paste the address (starts with https://).');
     if (f.kind === 'freelancer' && !f.query?.trim()) return setError('Add search words.');
     const res = id ? await supabase.from('opportunity_sources').update(f).eq('id', id) : await supabase.from('opportunity_sources').insert(f);
     if (res.error) return setError(res.error.message);
@@ -122,7 +180,7 @@ function Sources({ offerings }) {
   const test = async (src) => {
     setTesting({ src, loading: true });
     try {
-      const r = await invoke('finder', { action: 'test', kind: src.kind, url: src.url, query: src.query, offering_id: src.offering_id });
+      const r = await invoke('finder', { action: 'test', kind: src.kind, url: src.url, query: src.query, offering_id: src.offering_id, follow: src.follow });
       setTesting({ src, result: r });
     } catch (err) {
       setTesting({ src, error: err.message });
@@ -137,20 +195,96 @@ function Sources({ offerings }) {
 
   const offName = (id) => offerings.find((o) => o.id === id)?.name;
   const opts = { offering_id: offerings.map((o) => ({ value: o.id, label: o.name })) };
+  const autoRows = rows.filter((r) => r.auto);
+  const ownRows = rows.filter((r) => !r.auto);
+  const connected = new Set(rows.filter((r) => r.preset).map((r) => r.preset));
+  const byOffering = offerings
+    .map((o) => ({ o, list: autoRows.filter((r) => r.offering_id === o.id) }))
+    .filter((g) => g.list.length);
 
   return (
     <>
-      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-        <p className="muted" style={{ margin: 0 }}>Where the finder looks. It checks every active source every 3 hours.</p>
-        <button className="btn primary" onClick={() => setEditing({ kind: 'rss', active: true })}><Plus size={16} /> Add source</button>
-      </div>
       {error && !editing && <div className="error">{error}</div>}
 
+      <div className="card">
+        <h2 className="card-title"><Plug size={16} className="inline-icon" /> Connect a platform</h2>
+        <p className="small muted" style={{ marginTop: -6 }}>One click. The finder checks connected platforms every 3 hours and only reads pages the site allows (robots.txt).</p>
+        <div className="platforms">
+          {PLATFORMS.map((p) => {
+            const on = connected.has(p.preset);
+            return (
+              <div key={p.preset} className={`platform ${on ? 'on' : ''}`}>
+                <div className="platform-head">
+                  {p.preset === 'any' ? <Globe size={18} /> : <Plug size={18} />}
+                  <b>{p.name}</b>
+                </div>
+                <p className="small muted">{p.blurb}</p>
+                <div className="chips">{p.tags.map((t) => <span key={t} className="chip static">{t}</span>)}</div>
+                <button className={`btn sm ${on ? '' : 'primary'}`} onClick={() => connect(p)}>
+                  {on ? <><CheckCircle2 size={14} /> Connected · Test</> : p.preset === 'any' ? <><Plus size={14} /> Add a page</> : <><Plug size={14} /> Connect</>}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div>
+            <h2 className="card-title" style={{ margin: 0 }}><Sparkles size={16} className="inline-icon" /> Automatic sources</h2>
+            <p className="small muted" style={{ margin: '4px 0 0' }}>
+              Built from your Offerings (category + Finder keywords): Bing News and Freelancer.com searches for each offering.
+              Updated by itself whenever offerings change. Checked every 3 hours.
+            </p>
+          </div>
+          <div className="row">
+            <label className="switch">
+              <input type="checkbox" checked={autoOn} onChange={toggleAuto} />
+              <span>{autoOn ? 'On' : 'Off'}</span>
+            </label>
+            <button className="btn sm" onClick={() => sync()} disabled={syncing || !autoOn}>
+              <RefreshCw size={14} className={syncing ? 'spin' : ''} /> {syncing ? 'Updating…' : 'Update from Offerings'}
+            </button>
+          </div>
+        </div>
+        {syncMsg && <div className="onotice" style={{ marginTop: 12, marginBottom: 0 }}>{syncMsg}</div>}
+        {autoOn && byOffering.length === 0 && !syncing && (
+          <p className="small muted">No automatic sources yet. Click <b>Update from Offerings</b>. Make sure your offerings are Active and have a category.</p>
+        )}
+        {byOffering.map(({ o, list }) => (
+          <div key={o.id} className="auto-group">
+            <div className="auto-head"><b>{o.name}</b><span className="small muted">{list.filter((x) => x.active).length} of {list.length} active</span></div>
+            {list.map((s) => (
+              <div key={s.id} className={`auto-row ${s.active ? '' : 'paused'}`}>
+                <span className="tag muted-tag">{s.kind === 'freelancer' ? 'Freelancer' : 'News'}</span>
+                <span className="auto-name ellipsis" title={s.name}>{s.kind === 'freelancer' ? s.query : s.name.split(' · ').slice(2).join(' · ')}</span>
+                <span className={`small ${s.last_error ? 'danger-text' : 'muted'}`} title={s.last_error || ''}>
+                  {s.last_error ? 'Problem' : s.last_fetched_at ? `${s.last_found ?? 0} new · ${timeAgo(s.last_fetched_at)}` : 'Not checked yet'}
+                </span>
+                <button className="icon-btn" title="Test" onClick={() => test(s)}><FlaskConical size={14} /></button>
+                <button className="icon-btn" title={s.active ? 'Pause' : 'Resume'} onClick={() => togglePause(s)}>{s.active ? <Pause size={14} /> : <Play size={14} />}</button>
+              </div>
+            ))}
+          </div>
+        ))}
+        <p className="small muted" style={{ marginBottom: 0 }}>
+          Want more searches? Add words in <b>Offerings → Finder keywords</b> (e.g. "smart class, atal tinkering") — they become new sources automatically.
+        </p>
+      </div>
+
+      <div className="row" style={{ justifyContent: 'space-between', margin: '22px 0 12px' }}>
+        <h2 className="card-title" style={{ margin: 0 }}>Connected platforms & your own sources</h2>
+        <button className="btn primary" onClick={() => setEditing({ kind: 'rss', active: true })}><Plus size={16} /> Add source</button>
+      </div>
+      {ownRows.length === 0 && <p className="small muted">None yet. Add a Google Alert or any RSS feed if you want to watch something specific.</p>}
+
       <div className="grid-cards">
-        {rows.map((s) => (
+        {ownRows.map((s) => (
           <div key={s.id} className="card item-card">
             <div className="item-top">
-              <span className="tag">{s.kind === 'freelancer' ? 'Freelancer.com' : 'Google Alert / RSS'}</span>
+              <span className="tag">{s.kind === 'freelancer' ? 'Freelancer.com' : s.kind === 'webpage' ? (s.preset && s.preset !== 'any' ? 'Platform' : 'Website page') : 'Google Alert / RSS'}</span>
+              {s.follow && <span className="tag muted-tag">Reads item pages</span>}
               {!s.active && <span className="tag muted-tag">Paused</span>}
             </div>
             <h3>{s.name}</h3>
@@ -169,13 +303,16 @@ function Sources({ offerings }) {
         ))}
       </div>
 
-      <div className="card" style={{ marginTop: 16 }}>
+      <button className="link-btn" style={{ marginTop: 14 }} onClick={() => setShowOwn((v) => !v)}>
+        <ChevronDown size={14} className="inline-icon" /> {showOwn ? 'Hide' : 'How to add'} a Google Alert as your own source
+      </button>
+      {showOwn && <div className="card" style={{ marginTop: 10 }}>
         <h2 className="card-title"><Info size={16} className="inline-icon" /> Add Google Alerts (free, 2 minutes each)</h2>
         <ol className="steps">
           <li>Open <a className="link" href="https://www.google.com/alerts" target="_blank" rel="noreferrer">google.com/alerts</a> and sign in with your Google account.</li>
           <li>Type one search from the list below, then click <b>Show options</b>.</li>
           <li>Set <b>How often: As-it-happens</b>, <b>Region: India</b> (or any), and <b>Deliver to: RSS feed</b>. Click <b>Create alert</b>.</li>
-          <li>Click the orange RSS icon next to the alert, copy the address, and add it here with <b>Add source</b>.</li>
+          <li>Right-click the grey RSS icon next to the alert, <b>Copy link address</b>, and add it here with <b>Add source</b>.</li>
         </ol>
         <div className="ideas">
           {ALERT_IDEAS.map((g) => (
@@ -187,7 +324,7 @@ function Sources({ offerings }) {
             </div>
           ))}
         </div>
-      </div>
+      </div>}
 
       {editing && (
         <Modal title={editing.id ? 'Edit source' : 'Add source'} onClose={() => setEditing(null)}
@@ -197,7 +334,8 @@ function Sources({ offerings }) {
           </>}>
           <form id="source-form" onSubmit={save}>
             {sourceFields
-              .filter((f) => !(f.key === 'url' && editing.kind === 'freelancer') && !(f.key === 'query' && editing.kind !== 'freelancer'))
+              .filter((f) => !(f.key === 'url' && editing.kind === 'freelancer') && !(f.key === 'query' && editing.kind !== 'freelancer')
+                && !(f.key === 'follow' && editing.kind !== 'webpage'))
               .map((f) => (
                 <Field key={f.key} field={f} value={editing[f.key]} options={opts[f.key]}
                   onChange={(k, v) => setEditing((p) => ({ ...p, [k]: v }))} />

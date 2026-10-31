@@ -19,6 +19,7 @@ const alertFields = [
   { key: 'alert_emails', label: 'Team emails for call alerts', placeholder: 'you@plinkmind.world, sales@plinkmind.world', help: 'Comma separated. They get an email when a call is booked and 30 minutes before it.' },
   { key: 'call_hours', label: 'Call times the chatbot offers (India time)', placeholder: '11:00,15:00,17:00', help: 'Mon–Sat. The bot offers the next 3 free times, at least 2 hours ahead.' },
   { key: 'finder_min_score', label: 'Opportunity Finder: minimum match %', type: 'number', help: 'Lower = more results, more noise. 35 is a good start.' },
+  { key: 'auto_lead_score', label: 'Add to Leads automatically from match %', type: 'number', help: 'Opportunities matching at least this much become leads by themselves. 70 is a good start; 0 turns it off.' },
   { key: 'daily_email_limit', label: 'Max opportunity emails per day', type: 'number', help: 'Brevo free allows 300/day. Keeping it lower protects your email reputation.' },
 ];
 
