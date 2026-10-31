@@ -16,7 +16,7 @@ const leadFields = [
   { key: 'stage', label: 'Stage', type: 'select', options: STAGES.map((s) => ({ value: s.key, label: s.label })) },
   { key: 'deal_value', label: 'Deal value (₹)', type: 'number' },
   { key: 'score', label: 'Lead score (0–100)', type: 'number' },
-  { key: 'source', label: 'Source', type: 'select', options: ['website', 'landing', 'outreach', 'event', 'referral', 'call', 'other'].map((v) => ({ value: v, label: v })) },
+  { key: 'source', label: 'Source', type: 'select', options: ['website', 'landing', 'outreach', 'finder', 'event', 'referral', 'call', 'other'].map((v) => ({ value: v, label: v })) },
   { key: 'assigned_to', label: 'Assigned to' },
   { key: 'interest', label: 'Interest', type: 'textarea', rows: 2 },
   { key: 'requirement', label: 'Requirement', type: 'textarea', rows: 3 },

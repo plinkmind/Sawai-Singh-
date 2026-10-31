@@ -13,9 +13,27 @@ const settingsFields = [
   { key: 'website', label: 'Website', type: 'url' },
 ];
 
+const alertFields = [
+  { key: 'sender_name', label: 'Send emails as (name)', placeholder: 'PlinkMind' },
+  { key: 'sender_email', label: 'Sender email (verified in Brevo)', type: 'email', placeholder: 'sales@plinkmind.world' },
+  { key: 'alert_emails', label: 'Team emails for call alerts', placeholder: 'you@plinkmind.world, sales@plinkmind.world', help: 'Comma separated. They get an email when a call is booked and 30 minutes before it.' },
+  { key: 'call_hours', label: 'Call times the chatbot offers (India time)', placeholder: '11:00,15:00,17:00', help: 'Mon–Sat. The bot offers the next 3 free times, at least 2 hours ahead.' },
+  { key: 'finder_min_score', label: 'Opportunity Finder: minimum match %', type: 'number', help: 'Lower = more results, more noise. 35 is a good start.' },
+  { key: 'daily_email_limit', label: 'Max opportunity emails per day', type: 'number', help: 'Brevo free allows 300/day. Keeping it lower protects your email reputation.' },
+];
+
 function BotSettings() {
   const [s, setS] = useState(null);
   const [saved, setSaved] = useState('');
+  const [test, setTest] = useState('');
+
+  const sendTest = async () => {
+    setTest('Sending…');
+    const { data, error } = await supabase.functions.invoke('notify', { body: { action: 'test_email' } });
+    let msg = data?.error || '';
+    if (error) { try { msg = (await error.context?.json?.())?.error || error.message; } catch { msg = error.message; } }
+    setTest(msg ? `Not sent: ${msg}` : `Test email sent to ${data?.sent_to?.join(', ')}`);
+  };
 
   useEffect(() => {
     supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle().then(({ data }) => setS(data ?? { id: 1 }));
@@ -37,7 +55,15 @@ function BotSettings() {
           <Field key={f.key} field={f} value={s[f.key]} onChange={(k, v) => setS((p) => ({ ...p, [k]: v }))} />
         ))}
       </div>
+      <h2 className="card-title" style={{ marginTop: 8 }}>Email, calls & alerts</h2>
+      <div className="form-grid">
+        {alertFields.map((f) => (
+          <Field key={f.key} field={f} value={s[f.key]} onChange={(k, v) => setS((p) => ({ ...p, [k]: v }))} />
+        ))}
+      </div>
       <div className="row-end">
+        {test && <span className="small muted">{test}</span>}
+        <button type="button" className="btn" onClick={sendTest}>Send test alert email</button>
         {saved && <span className="muted">{saved}</span>}
         <button className="btn primary">Save settings</button>
       </div>

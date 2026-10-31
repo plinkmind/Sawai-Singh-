@@ -8,6 +8,7 @@ const fields = [
   { key: 'target_customers', label: 'Best for (target customers)', placeholder: 'Schools, hospitals, builders…' },
   { key: 'price_range', label: 'Price range', placeholder: 'Leave empty if the bot should not quote prices' },
   { key: 'link', label: 'Link (brochure / page)', type: 'url' },
+  { key: 'keywords', label: 'Finder keywords (comma separated)', placeholder: 'e.g. vr lab, smart class, atal tinkering', help: 'Extra words the Opportunity Finder should match for this offering.' },
   { key: 'active', label: 'Active — the chatbot can recommend this', type: 'checkbox' },
 ];
 

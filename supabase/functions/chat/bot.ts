@@ -8,6 +8,8 @@ export type Reply = { content: string; options?: string[] };
 
 export type BotState = {
   step?: "menu" | "ask_name" | "ask_contact" | "ask_org" | "ask_time";
+  slots?: Slot[]; // call times offered at ask_time
+  phone_asked?: boolean;
   goal?: "demo" | "event" | "callback";
   offering_id?: string;
   event_id?: string;
@@ -15,8 +17,11 @@ export type BotState = {
   fails?: number;
 };
 
+export type Slot = { label: string; iso: string };
+
 export type Knowledge = {
   settings: any;
+  slots?: Slot[]; // next free call times (India time), computed by index.ts
   offerings: any[];
   events: any[]; // upcoming, active, sorted by start_at
   faqs: any[];
@@ -27,13 +32,15 @@ export type TurnResult = {
   state: BotState;
   leadPatch: Record<string, unknown>; // fields to save on the lead (empty = nothing to save)
   handoff: boolean; // true = hand the chat to a human
+  booking?: { iso: string | null; label: string; kind: "demo" | "callback" }; // a call to save + alert the team
 };
 
 // ───────────── Buttons ─────────────
 export const BTN = {
   demo: "📅 Book a demo",
   events: "🎟️ Upcoming events",
-  call: "📞 Request a call back",
+  call: "📞 Book a call",
+  other: "🕐 Another time",
   human: "🙋 Talk to our team",
   all: "🔎 See all solutions",
   skip: "Skip",
@@ -85,7 +92,7 @@ const WORDS = {
   greet: ["hi", "hii", "hiii", "hello", "hey", "namaste", "namaskar", "good morning", "good afternoon", "good evening", "hola"],
   menu: ["menu", "start", "start over", "restart", "options", "main menu", "all solutions", "solutions", "services", "offerings", "what do you do", "products"],
   human: ["human", "person", "agent", "executive", "representative", "real person", "talk to", "speak to", "speak with", "talk with", "your team", "sales team", "manager", "baat karni", "baat karna"],
-  call: ["call me", "callback", "call back", "phone call", "give me a call", "contact me", "reach me", "call karo", "call kar"],
+  call: ["call", "call me", "callback", "call back", "phone call", "give me a call", "book a call", "schedule a call", "contact me", "reach me", "call karo", "call kar"],
   events: ["event", "events", "expo", "exhibition", "webinar", "workshop", "seminar", "summit", "conference", "fair", "meetup", "karyakram"],
   demo: ["demo", "trial", "meeting", "appointment", "presentation", "book", "schedule", "see it", "try it", "visit"],
   price: ["price", "prices", "pricing", "cost", "costs", "rate", "rates", "charges", "charge", "budget", "quote", "quotation", "fees", "fee", "kitna", "kitne", "kimat", "keemat", "paisa", "₹", "rs", "inr"],
@@ -239,10 +246,14 @@ function nextCollect(state: BotState, lead: any, k: Knowledge): { reply: Reply; 
       patch: {},
     };
   }
-  if (!lead?.phone && !lead?.email) {
+  const needsPhone = state.goal === "demo" || state.goal === "callback";
+  const first = lead.name.split(" ")[0];
+  if (needsPhone ? !lead?.phone && !state.phone_asked : !lead?.phone && !lead?.email) {
     return {
-      reply: { content: `Thanks ${lead.name.split(" ")[0]}! What's the best phone number or email to reach you?` },
-      state: { ...state, step: "ask_contact" },
+      reply: needsPhone
+        ? { content: `Thanks ${first}! What's the best phone number to call you on?`, options: lead?.email ? [BTN.skip] : undefined }
+        : { content: `Thanks ${first}! What's the best phone number or email to reach you?` },
+      state: { ...state, step: "ask_contact", phone_asked: needsPhone ? true : state.phone_asked },
       patch: {},
     };
   }
@@ -260,10 +271,14 @@ function finishGoal(state: BotState, lead: any, k: Knowledge): { reply: Reply; s
   const phone = k.settings?.contact_phone ? ` You can also reach us at ${k.settings.contact_phone}.` : "";
   const after = { ...state, step: "menu" as const, goal: undefined };
 
-  if (state.goal === "demo") {
+  if (state.goal === "demo" || state.goal === "callback") {
+    const slots = (k.slots ?? []).slice(0, 3);
     return {
-      reply: { content: "When would suit you for the demo? You can type a day and time, or pick one:", options: ["This week", "Next week", "Anytime is fine"] },
-      state: { ...state, step: "ask_time" },
+      reply: {
+        content: `When should we call you${state.goal === "demo" ? " to set up your demo" : ""}? Pick a time (India time) or type one:`,
+        options: [...slots.map((x) => x.label), BTN.other],
+      },
+      state: { ...state, step: "ask_time", slots },
       patch: {},
     };
   }
@@ -278,11 +293,10 @@ function finishGoal(state: BotState, lead: any, k: Knowledge): { reply: Reply; s
       patch: { stage: "qualified" },
     };
   }
-  // callback (default)
   return {
-    reply: { content: `Thank you! Our team will call you shortly.${phone}`, options: [BTN.events, BTN.all] },
+    reply: { content: `Thank you! Our team will be in touch shortly.${phone}`, options: [BTN.events, BTN.all] },
     state: after,
-    patch: { stage: "qualified", notes_append: "Requested a call back" },
+    patch: { stage: "qualified" },
   };
 }
 
@@ -300,7 +314,8 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
   if (contact.email && !lead?.email) patch.email = contact.email;
   const leadNow = { ...(lead ?? {}), ...patch };
 
-  const done = (handoff = false): TurnResult => ({ replies, state, leadPatch: patch, handoff });
+  let booking: TurnResult["booking"];
+  const done = (handoff = false): TurnResult => ({ replies, state, leadPatch: patch, handoff, booking });
   const apply = (r: { reply: Reply; state: BotState; patch: Record<string, unknown> }) => {
     replies.push(r.reply);
     Object.assign(state, r.state);
@@ -347,7 +362,11 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
   }
 
   if (state.step === "ask_contact") {
-    if (!contact.phone && !contact.email && !leadNow.phone && !leadNow.email) {
+    const skipped = sameButton(raw, BTN.skip) && (leadNow.phone || leadNow.email);
+    if (!contact.phone && !contact.email && !skipped) {
+      if (raw.includes("?") || raw.split(/\s+/).length > 6) {
+        return botTurn(text, { ...state, step: "menu", goal: undefined }, lead, k);
+      }
       replies.push({ content: "Please share a valid phone number (with 10 digits) or an email address." });
       return done();
     }
@@ -367,12 +386,38 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
   }
 
   if (state.step === "ask_time") {
-    const phone = k.settings?.contact_phone ? ` For anything urgent, call us at ${k.settings.contact_phone}.` : "";
-    patch.stage = "demo_booked";
-    patch.notes_append = `Preferred demo time: ${raw.slice(0, 200)}`;
-    Object.assign(state, { step: "menu", goal: undefined });
+    if (sameButton(raw, BTN.other)) {
+      replies.push({ content: 'No problem. Type a day and time that suits you, e.g. "Monday 4 pm".' });
+      return done();
+    }
+    const slot = (state.slots ?? []).find((x) => sameButton(raw, x.label));
+    // a question instead of a time → answer it
+    if (!slot && (raw.includes("?") || raw.split(/\s+/).length > 8)) {
+      return botTurn(text, { ...state, step: "menu", goal: undefined, slots: undefined }, lead, k);
+    }
+    const looksLikeTime =
+      /\d/.test(raw) ||
+      /\b(today|tomorrow|tmrw|kal|parso|morning|afternoon|evening|night|noon|am|pm|mon|tue|wed|thu|fri|sat|sun)/i.test(raw) ||
+      /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|week|anytime|any time)\b/i.test(raw);
+    if (!slot && !looksLikeTime) {
+      replies.push({
+        content: 'Please pick one of the times, or type a day and time, e.g. "Monday 4 pm".',
+        options: [...(state.slots ?? []).map((x) => x.label), BTN.other],
+      });
+      return done();
+    }
+    const kind = state.goal === "demo" ? "demo" : "callback";
+    const label = slot ? slot.label : raw.slice(0, 80);
+    const urgent = k.settings?.contact_phone ? ` For anything urgent, call us at ${k.settings.contact_phone}.` : "";
+    const onPhone = leadNow.phone ? ` on ${leadNow.phone}` : "";
+    patch.stage = kind === "demo" ? "demo_booked" : "qualified";
+    patch.notes_append = `${kind === "demo" ? "Demo call" : "Call"} ${slot ? "booked" : "requested"}: ${label}${slot ? " (India time)" : ""}`;
+    booking = { iso: slot?.iso ?? null, label, kind };
+    Object.assign(state, { step: "menu", goal: undefined, slots: undefined });
     replies.push({
-      content: `Done! ✅ Your demo request is booked for "${raw.slice(0, 80)}". Our team will confirm the exact slot with you.${phone}`,
+      content: slot
+        ? `Booked ✅ ${label} (India time). We'll call you${onPhone}.${urgent}`
+        : `Thanks! ✅ We've noted "${label}". Our team will confirm the exact time with you${onPhone}.${urgent}`,
       options: [BTN.events, BTN.all],
     });
     return done();
@@ -396,6 +441,18 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
     return done();
   }
 
+  if (sameButton(raw, BTN.call) || has(t, WORDS.call)) {
+    const o = offeringBtn ?? matchOffering(raw, k.offerings);
+    if (o) {
+      state.offering_id = o.id;
+      patch.offering_id = o.id;
+      patch.interest = o.name;
+    }
+    state.goal = has(t, WORDS.demo) && !/\bcall\b/.test(t) ? "demo" : "callback";
+    apply(nextCollect(state, leadNow, k));
+    return done();
+  }
+
   if (sameButton(raw, BTN.demo) || (has(t, WORDS.demo) && !has(t, WORDS.events))) {
     const o = offeringBtn ?? matchOffering(raw, k.offerings);
     if (o) {
@@ -404,12 +461,6 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
       patch.interest = o.name;
     }
     state.goal = "demo";
-    apply(nextCollect(state, leadNow, k));
-    return done();
-  }
-
-  if (sameButton(raw, BTN.call) || has(t, WORDS.call)) {
-    state.goal = "callback";
     apply(nextCollect(state, leadNow, k));
     return done();
   }

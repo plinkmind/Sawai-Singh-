@@ -47,6 +47,10 @@ plinkmind-sales/
     ├── migrations/002_builtin_bot.sql  # bot memory, buttons, starter FAQs
     ├── migrations/003_outreach.sql     # prospects + outreach log
     ├── migrations/004_insights.sql     # page views, weekly reviews, insights() report
+    ├── migrations/005_finder_calls.sql # opportunities, sources, calls, alerts, email log
+    ├── migrations/006_schedule.sql     # runs finder every 3 h + call reminders (edit placeholders)
+    ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts)
+    ├── functions/notify/               # Brevo email + call reminders
     └── functions/chat/
         ├── index.ts                    # receives messages, saves chats & leads
         └── bot.ts                      # PlinkMind's chatbot brain (edit freely)
@@ -104,6 +108,10 @@ Open http://localhost:5173 and sign in. Open http://localhost:5173/chat to talk 
 In the app, open **Website widget**, copy the one-line script, and paste it before `</body>` on your website.
 
 ---
+
+## Opportunity Finder, Calls & Alerts
+
+Finds public needs and tenders that match your offerings (Google Alerts, RSS feeds, Freelancer.com), lets you email them in one click (Brevo), the chatbot books real call times, and your team gets email + in-app alerts. **Setup steps: see `SETUP-FINDER.md`.**
 
 ## Marketing pages and outreach
 

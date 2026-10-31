@@ -2,6 +2,7 @@
 //
 // Deploy (CLI):        supabase functions deploy chat --no-verify-jwt
 // Or in the browser:   Supabase → Edge Functions → create "chat" → paste index.ts + bot.ts → turn OFF "Verify JWT"
+// Optional secrets:    BREVO_API_KEY + SITE_URL (team email alerts when a visitor books a call)
 //
 // Actions (POST JSON):
 //   { action: "init", visitor_id, page_url? }   → conversation + messages (adds greeting on first visit)
@@ -9,7 +10,7 @@
 //   { action: "poll", visitor_id, since }        → new messages after `since` (for team replies)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply } from "./bot.ts";
+import { botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -91,7 +92,7 @@ async function loadKnowledge(): Promise<Knowledge> {
       .limit(20),
     db.from("faqs").select("*").order("created_at").limit(200),
   ]);
-  return { settings: s.data ?? {}, offerings: o.data ?? [], events: e.data ?? [], faqs: f.data ?? [] };
+  return { settings: s.data ?? {}, offerings: o.data ?? [], events: e.data ?? [], faqs: f.data ?? [], slots: await upcomingSlots(s.data) };
 }
 
 // ───────────── Leads ─────────────
@@ -136,9 +137,10 @@ async function saveLead(conv: any, existing: any, patch: Record<string, unknown>
   const ref = refFrom(conv.page_url);
   if (ref) update.notes = [update.notes, `Came from link ref: ${ref}`].filter(Boolean).join("\n");
   const fromOutreach = !!ref && /^(seq-|dm|community)/.test(ref);
+  const fromFinder = !!ref && /^opp/.test(ref);
   const { data, error } = await db
     .from("leads")
-    .insert({ ...update, source: fromOutreach ? "outreach" : (source ?? conv.channel ?? "website") })
+    .insert({ ...update, source: fromFinder ? "finder" : fromOutreach ? "outreach" : (source ?? conv.channel ?? "website") })
     .select()
     .single();
   if (error) {
@@ -148,6 +150,90 @@ async function saveLead(conv: any, existing: any, patch: Record<string, unknown>
   await db.from("conversations").update({ lead_id: data.id }).eq("id", conv.id);
   conv.lead_id = data.id;
   return data;
+}
+
+// ───────────── Calls booked by the chatbot ─────────────
+const IST_OFFSET = 330 * 60000;
+const fmtIST = (ts: number) =>
+  new Date(ts).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
+// Next 3 free call times: working days (Mon–Sat), at the hours set in Bot knowledge, at least 2 hours from now
+// deno-lint-ignore no-explicit-any
+async function upcomingSlots(settings: any): Promise<Slot[]> {
+  const hours = String(settings?.call_hours ?? "11:00,15:00,17:00")
+    .split(",").map((x) => x.trim()).filter((x) => /^\d{1,2}:\d{2}$/.test(x)).sort();
+  if (!hours.length) return [];
+  const now = Date.now();
+  const { data: taken } = await db.from("calls").select("scheduled_at").eq("status", "scheduled").gte("scheduled_at", new Date(now).toISOString());
+  const busy = new Set((taken ?? []).map((c) => new Date(c.scheduled_at).getTime()));
+  const out: Slot[] = [];
+  for (let d = 0; d < 14 && out.length < 3; d++) {
+    const day = new Date(now + IST_OFFSET + d * 86400000); // India calendar date
+    if (day.getUTCDay() === 0) continue; // Sunday
+    for (const h of hours) {
+      const [hh, mm] = h.split(":").map(Number);
+      const ts = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hh, mm) - IST_OFFSET;
+      if (ts < now + 2 * 3600000 || busy.has(ts)) continue;
+      out.push({ iso: new Date(ts).toISOString(), label: fmtIST(ts) });
+      if (out.length >= 3) break;
+    }
+  }
+  return out;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Team alert email through Brevo (skipped quietly if email isn't set up yet)
+// deno-lint-ignore no-explicit-any
+async function emailTeam(settings: any, subject: string, text: string) {
+  const key = Deno.env.get("BREVO_API_KEY");
+  const to = String(settings?.alert_emails ?? "").split(/[,;\s]+/).filter((e) => EMAIL_RE.test(e));
+  if (!key || !to.length || !EMAIL_RE.test(String(settings?.sender_email ?? ""))) return;
+  try {
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": key, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({
+        sender: { name: settings.sender_name || "PlinkMind", email: settings.sender_email },
+        to: to.map((email) => ({ email })),
+        subject,
+        textContent: text,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) await db.from("email_log").insert({ to_email: to.join(","), subject, kind: "alert", provider_id: String(data?.messageId ?? "") });
+    else console.error("Brevo", res.status, data);
+  } catch (e) {
+    console.error("alert email failed", e);
+  }
+}
+
+// deno-lint-ignore no-explicit-any
+async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult["booking"]>, k: Knowledge) {
+  const offering = k.offerings.find((o) => o.id === lead?.offering_id);
+  const topic = [booking.kind === "demo" ? "Demo" : null, offering?.name ?? lead?.interest].filter(Boolean).join(" · ") || null;
+  const { data: call, error } = await db.from("calls").insert({
+    lead_id: lead?.id ?? null,
+    conversation_id: conv.id,
+    name: lead?.name ?? null,
+    phone: lead?.phone ?? null,
+    email: lead?.email ?? null,
+    organization: lead?.organization ?? null,
+    topic,
+    scheduled_at: booking.iso,
+    requested_time: booking.label,
+    status: booking.iso ? "scheduled" : "requested",
+    booked_via: "chatbot",
+  }).select().single();
+  if (error) return console.error(error);
+
+  const who = [call.name, call.organization].filter(Boolean).join(", ") || "A website visitor";
+  const when = booking.iso ? `${booking.label} (India time)` : `asked for "${booking.label}" — set the time in Calls`;
+  const title = booking.iso ? `New call booked: ${who}` : `Call requested: ${who}`;
+  const body = [`When: ${when}`, call.phone && `Phone: ${call.phone}`, call.email && `Email: ${call.email}`, topic && `About: ${topic}`]
+    .filter(Boolean).join("\n");
+  await db.from("alerts").insert({ kind: "call_booked", title, body, link: "/calls" });
+  const site = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
+  await emailTeam(k.settings, `📞 ${title}`, `${title}\n\n${body}${site ? `\n\nOpen: ${site}/calls` : ""}`);
 }
 
 // ───────────── HTTP handler ─────────────
@@ -215,7 +301,8 @@ Deno.serve(async (req) => {
               delete st.pending_requirement;
             }
           }
-          await saveLead(conv, lead, patch);
+          const saved = await saveLead(conv, lead, patch);
+          if (result.booking) await createCall(conv, saved ?? lead, result.booking, k);
           await db
             .from("conversations")
             .update({ bot_state: result.state, ...(result.handoff ? { status: "human" } : {}) })

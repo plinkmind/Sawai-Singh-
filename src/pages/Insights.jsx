@@ -15,6 +15,7 @@ const REF_LABEL = {
   'seq-c': 'Outreach · Seq C (school groups)',
   dm: 'LinkedIn DMs',
   community: 'Community posts',
+  opp: 'Opportunity Finder emails',
   direct: 'Direct / website / search',
 };
 const refLabel = (r) => REF_LABEL[r] ?? r;

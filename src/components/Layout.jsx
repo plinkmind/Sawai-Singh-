@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, MessagesSquare, KanbanSquare, Send, TrendingUp, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
+  Radar, PhoneCall,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import Logo from '../components/Logo';
+import AlertToasts, { useAlerts } from './AlertToasts';
 
 const NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/inbox', label: 'Inbox', icon: MessagesSquare, badge: true },
+  { to: '/opportunities', label: 'Opportunities', icon: Radar, badge: 'opps' },
+  { to: '/inbox', label: 'Inbox', icon: MessagesSquare, badge: 'inbox' },
+  { to: '/calls', label: 'Calls', icon: PhoneCall, badge: 'calls' },
   { to: '/leads', label: 'Leads pipeline', icon: KanbanSquare },
   { to: '/outreach', label: 'Outreach', icon: Send },
   { to: '/insights', label: 'Insights', icon: TrendingUp },
@@ -19,24 +23,32 @@ const NAV = [
 ];
 
 export default function Layout({ session }) {
-  const [unread, setUnread] = useState(0);
+  const [counts, setCounts] = useState({ inbox: 0, opps: 0, calls: 0 });
   const [open, setOpen] = useState(false);
+  const navigate = useNavigate();
+  const { toasts, dismiss } = useAlerts();
 
   useEffect(() => {
     const load = async () => {
-      const { count } = await supabase
-        .from('conversations')
-        .select('id', { count: 'exact', head: true })
-        .eq('unread', true)
-        .neq('status', 'closed');
-      setUnread(count ?? 0);
+      const startOfTomorrow = new Date(); startOfTomorrow.setHours(24, 0, 0, 0);
+      const [inbox, opps, calls] = await Promise.all([
+        supabase.from('conversations').select('id', { count: 'exact', head: true }).eq('unread', true).neq('status', 'closed'),
+        supabase.from('opportunities').select('id', { count: 'exact', head: true }).eq('status', 'new'),
+        // calls still to make today, plus any waiting for a time
+        supabase.from('calls').select('id', { count: 'exact', head: true })
+          .or(`status.eq.requested,and(status.eq.scheduled,scheduled_at.lt."${startOfTomorrow.toISOString()}")`),
+      ]);
+      setCounts({ inbox: inbox.count ?? 0, opps: opps.count ?? 0, calls: calls.count ?? 0 });
     };
     load();
     const ch = supabase
-      .channel('layout-unread')
+      .channel('layout-counts')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, load)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'calls' }, load)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'alerts' }, load)
       .subscribe();
-    return () => { supabase.removeChannel(ch); };
+    const t = setInterval(load, 120000);
+    return () => { supabase.removeChannel(ch); clearInterval(t); };
   }, []);
 
   return (
@@ -56,7 +68,7 @@ export default function Layout({ session }) {
               className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
               <Icon size={18} />
               <span>{label}</span>
-              {badge && unread > 0 && <span className="nav-badge">{unread}</span>}
+              {badge && counts[badge] > 0 && <span className={`nav-badge ${badge === 'opps' ? 'soft' : ''}`}>{counts[badge]}</span>}
             </NavLink>
           ))}
         </nav>
@@ -74,6 +86,7 @@ export default function Layout({ session }) {
         </div>
         <Outlet />
       </main>
+      <AlertToasts toasts={toasts} onDismiss={dismiss} onOpen={(t) => { dismiss(t.id); if (t.link) navigate(t.link); }} />
     </div>
   );
 }
