@@ -19,6 +19,7 @@ export async function loadAIConfig(db: any): Promise<AIConfig | null> {
   return { baseUrl: s.ai_base_url.trim(), model: s.ai_model.trim(), key };
 }
 
+const REASONING = /gpt-oss|deepseek-r1|qwen3|qwq|reasoning/i;
 const PRIVATE = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[?::1\]?$|.*\.local$|.*\.internal$)/i;
 
 // "https://x.trycloudflare.com" → ".../v1/chat/completions"; "…/v1" → "…/v1/chat/completions"
@@ -65,7 +66,9 @@ export async function aiChat(
           model: cfg.model,
           messages,
           temperature: 0.3,
-          max_tokens: opts.maxTokens ?? 600,
+          // reasoning models (gpt-oss, deepseek-r1, qwen3) think first: give them room and ask for short thinking
+          max_tokens: REASONING.test(cfg.model) ? Math.max(1500, (opts.maxTokens ?? 600) * 3) : opts.maxTokens ?? 600,
+          ...(/gpt-oss/i.test(cfg.model) ? { reasoning_effort: "low" } : {}),
           stream: false,
           ...(withFormat ? { response_format: { type: "json_object" } } : {}),
         }),

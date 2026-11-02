@@ -62,12 +62,13 @@ async function invoke(name, body) {
 }
 
 // ───────────── One opportunity card ─────────────
-function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBlock, onNotWaste, settings }) {
+function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBlock, onNotWaste, settings, selected, onSelect }) {
   const draft = draftFor(o, offering, settings, readName());
   const badge = o.status !== 'waste' ? BOT_BADGE[o.bot_stage] : null;
   return (
-    <div className="card opp">
+    <div className={`card opp ${selected ? 'selected' : ''}`}>
       <div className="opp-top">
+        <input type="checkbox" className="opp-check" checked={selected} onChange={() => onSelect(o.id)} aria-label="Select" />
         <span className={`score ${scoreCls(o.match_score)}`} title="How well this matches your offerings">{o.match_score}% match</span>
         {offering && <span className="tag">{offering.name}</span>}
         <span className="small muted">{o.source_name} · {timeAgo(o.published_at || o.created_at)}</span>
@@ -557,6 +558,8 @@ export default function Opportunities() {
   const [error, setError] = useState('');
   const [composer, setComposer] = useState(null);
   const [sending, setSending] = useState(false);
+  const [selected, setSelected] = useState(() => new Set());
+  const [deleting, setDeleting] = useState(false);
 
   const flash = (t) => { setNotice(t); setTimeout(() => setNotice(''), 5000); };
 
@@ -567,6 +570,7 @@ export default function Opportunities() {
       .order(tab === 'new' ? 'match_score' : tab === 'bot' ? 'bot_last_at' : 'created_at', { ascending: false }).order('created_at', { ascending: false }).limit(200);
     if (error) setError(error.message.includes('opportunities') ? 'Run supabase/migrations/005_finder_calls.sql in Supabase first.' : error.message);
     setRows(data ?? []);
+    setSelected(new Set());
     const keys = ['new', 'bot', 'contacted', 'waste', 'dismissed'];
     const res = await Promise.all(keys.map((k) => tabQuery(supabase.from('opportunities').select('id', { count: 'exact', head: true }), k)));
     setCounts(Object.fromEntries(keys.map((k, i) => [k, res[i].count ?? 0])));
@@ -656,6 +660,28 @@ export default function Opportunities() {
     }
   };
 
+  const toggle = (id) => setSelected((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+
+  // delete = hidden for good; the finder remembers it and never adds it back
+  const bulk = async (status) => {
+    const ids = [...selected];
+    if (!ids.length) return;
+    if (status === 'deleted' && !confirm(`Delete ${ids.length} ${ids.length === 1 ? 'opportunity' : 'opportunities'}? They will not come back in future searches.`)) return;
+    setDeleting(true);
+    setError('');
+    for (let i = 0; i < ids.length; i += 100) {
+      const { error: e } = await supabase.from('opportunities').update({ status }).in('id', ids.slice(i, i + 100));
+      if (e) {
+        setError(e.message.includes('check') ? 'Run supabase/migrations/012_delete_opportunities.sql in Supabase first.' : e.message);
+        setDeleting(false);
+        return;
+      }
+    }
+    setDeleting(false);
+    flash(status === 'deleted' ? `Deleted ${ids.length}.` : `Moved ${ids.length} to Not relevant.`);
+    load();
+  };
+
   const shown = useMemo(() => rows.filter((o) => (!offFilter || o.offering_id === offFilter) && o.match_score >= minScore), [rows, offFilter, minScore]);
 
   return (
@@ -706,7 +732,22 @@ export default function Opportunities() {
               <option value={50}>50%+ match</option>
               <option value={70}>70%+ match</option>
             </select>
+            {shown.length > 0 && (
+              <label className="check select-all">
+                <input type="checkbox" checked={shown.length > 0 && shown.every((o) => selected.has(o.id))}
+                  onChange={(e) => setSelected(e.target.checked ? new Set(shown.map((o) => o.id)) : new Set())} />
+                <span>Select all ({shown.length})</span>
+              </label>
+            )}
           </div>
+          {selected.size > 0 && (
+            <div className="bulk-bar">
+              <b>{selected.size} selected</b>
+              <button className="btn sm danger" onClick={() => bulk('deleted')} disabled={deleting}><Trash2 size={14} /> {deleting ? 'Deleting…' : 'Delete'}</button>
+              {tab === 'new' && <button className="btn sm" onClick={() => bulk('dismissed')} disabled={deleting}><X size={14} /> Not relevant</button>}
+              <button className="btn sm ghost" onClick={() => setSelected(new Set())}>Clear</button>
+            </div>
+          )}
           {loading ? <p className="muted">Loading…</p> : shown.length === 0 ? (
             <div className="empty">
               {tab === 'new'
@@ -718,7 +759,8 @@ export default function Opportunities() {
           ) : shown.map((o) => (
             <OppCard key={o.id} o={o} settings={settings} offering={offerings.find((x) => x.id === o.offering_id)}
               onWrite={openComposer} onContacted={markContacted} onDismiss={(x) => setStatus(x, 'dismissed')}
-              onRestore={(x) => setStatus(x, 'new')} onBlock={block} onNotWaste={notWaste} />
+              onRestore={(x) => setStatus(x, 'new')} onBlock={block} onNotWaste={notWaste}
+              selected={selected.has(o.id)} onSelect={toggle} />
           ))}
         </>
       )}

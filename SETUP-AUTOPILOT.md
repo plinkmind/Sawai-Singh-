@@ -99,6 +99,7 @@ Each email now carries its own reply address (`r-…@reply.plinkmind.world`), so
 ## Daily use
 
 - **Opportunities → Bot talking**: who the bot is emailing or talking to. **Needs you** = open the conversation and reply.
+- **Delete many at once**: tick the boxes on the cards (or **Select all**) → **Delete**. Deleted ones never come back in future searches. Needs `012_delete_opportunities.sql`.
 - **Opportunities → Waste**: said no, never replied, or bounced. Click **Not waste** if the bot got it wrong.
 - **Leads**: interested people with their contact details. **Calls**: booked calls, with popup and email reminders.
 - **Inbox**: every email conversation. **Send email** replies as your team, and the bot stops for that conversation. **Add their reply** lets the bot answer a pasted reply.

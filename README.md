@@ -54,6 +54,7 @@ plinkmind-sales/
     ├── migrations/009_api_sources.sql  # API sources + server-only API key storage
     ├── migrations/010_autopilot.sql    # AI sales bot: bot status, email conversations, Waste, AI settings
     ├── migrations/011_autopilot_schedule.sql # runs the bot every 15 min (edit placeholders)
+    ├── migrations/012_delete_opportunities.sql # bulk delete on Opportunities
     ├── functions/autopilot/            # AI sales bot (index.ts, brain.ts, ai.ts)
     ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts)
     ├── functions/notify/               # Brevo email + call reminders
