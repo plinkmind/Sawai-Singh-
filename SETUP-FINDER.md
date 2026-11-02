@@ -90,6 +90,8 @@ Open **Opportunities → Sources**. The app creates searches for every active of
 
 Then click **Find now**.
 
+**Want the app to contact matches and book calls by itself?** See `SETUP-AUTOPILOT.md`.
+
 ---
 
 ## Daily use

@@ -32,6 +32,7 @@ export type TurnResult = {
   state: BotState;
   leadPatch: Record<string, unknown>; // fields to save on the lead (empty = nothing to save)
   handoff: boolean; // true = hand the chat to a human
+  unknown?: boolean; // the bot didn't understand (index.ts may ask the AI model instead)
   booking?: { iso: string | null; label: string; kind: "demo" | "callback" }; // a call to save + alert the team
 };
 
@@ -540,6 +541,7 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
   }
 
   // ── Didn't understand ──
+  const notUnderstood = (): TurnResult => ({ ...done(), unknown: true });
   state.fails = (state.fails ?? 0) + 1;
   if (state.fails >= 2) {
     state.fails = 0;
@@ -550,5 +552,5 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
   } else {
     replies.push({ content: "Sorry, I didn't quite get that. You can pick one of these or ask about a solution, price, demo or event:", options: menuOptions(k) });
   }
-  return done();
+  return notUnderstood();
 }

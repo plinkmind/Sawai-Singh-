@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import CrudPage, { Field } from '../components/CrudPage';
+import AutopilotSettings from '../components/AutopilotSettings';
 
 const settingsFields = [
   { key: 'company_name', label: 'Company name' },
@@ -42,7 +43,9 @@ function BotSettings() {
 
   const save = async (e) => {
     e.preventDefault();
-    const { error } = await supabase.from('bot_settings').upsert({ ...s, id: 1, updated_at: new Date().toISOString() });
+    // save only this form's fields, so the Autopilot card's settings are never overwritten
+    const own = Object.fromEntries([...settingsFields, ...alertFields].filter((f) => s[f.key] !== undefined).map((f) => [f.key, s[f.key]]));
+    const { error } = await supabase.from('bot_settings').upsert({ ...own, id: 1, updated_at: new Date().toISOString() });
     setSaved(error ? error.message : 'Saved ✓');
     setTimeout(() => setSaved(''), 2500);
   };
@@ -82,6 +85,7 @@ export default function Knowledge() {
             <p className="muted">How the chatbot talks, and the answers it should give to common questions.</p>
           </div>
         </div>
+        <AutopilotSettings />
         <BotSettings />
       </div>
       <CrudPage

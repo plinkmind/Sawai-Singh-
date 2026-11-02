@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Bot, UserRound, Send, Hand, RotateCcw, Archive, Globe, ArrowLeft } from 'lucide-react';
+import { Bot, UserRound, Send, Hand, RotateCcw, Archive, Globe, ArrowLeft, Mail, ClipboardPaste } from 'lucide-react';
+import { invokeFn } from '../components/AutopilotSettings';
 import { supabase, timeAgo, fmtDateTime, stageLabel } from '../lib/supabase';
 
 const FILTERS = [
@@ -16,6 +17,8 @@ export default function Inbox() {
   const [convs, setConvs] = useState([]);
   const [messages, setMessages] = useState([]);
   const [reply, setReply] = useState('');
+  const [busy, setBusy] = useState('');
+  const [sendErr, setSendErr] = useState('');
   const bottom = useRef(null);
 
   const active = convs.find((c) => c.id === activeId);
@@ -65,8 +68,27 @@ export default function Inbox() {
     loadConvs();
   };
 
+  // email conversations (Autopilot): the team's reply goes out by email; or paste the client's reply for the bot
+  const emailAction = async (action) => {
+    const text = reply.trim();
+    if (!text || !active) return;
+    setBusy(action);
+    setSendErr('');
+    try {
+      await invokeFn('autopilot', { action, conversation_id: active.id, text });
+      setReply('');
+      await loadMessages(active.id);
+      loadConvs();
+    } catch (err) {
+      setSendErr(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const send = async (e) => {
     e.preventDefault();
+    if (active?.channel === 'email') return emailAction('team_send');
     const text = reply.trim();
     if (!text || !active) return;
     setReply('');
@@ -76,7 +98,8 @@ export default function Inbox() {
     loadConvs();
   };
 
-  const title = (c) => c.leads?.name || `Visitor ${c.visitor_id.slice(-5)}`;
+  const title = (c) => c.leads?.name || (c.channel === 'email' ? c.contact_email : `Visitor ${c.visitor_id.slice(-5)}`);
+  const isEmail = active?.channel === 'email';
   const lastPage = (url) => { try { return new URL(url).pathname; } catch { return url; } };
 
   return (
@@ -95,6 +118,7 @@ export default function Inbox() {
           <button key={c.id} className={`conv ${c.id === activeId ? 'active' : ''}`} onClick={() => setParams({ c: c.id })}>
             <div className="conv-row">
               {c.unread && <span className="unread-dot" />}
+              {c.channel === 'email' && <Mail size={13} className="muted" />}
               <b className="ellipsis">{title(c)}</b>
               <span className="muted small" style={{ marginLeft: 'auto' }}>{timeAgo(c.last_message_at)}</span>
             </div>
@@ -116,7 +140,10 @@ export default function Inbox() {
               <div>
                 <b>{title(active)}</b>
                 <div className="small muted">
-                  <Globe size={12} className="inline-icon" /> {active.channel}{active.page_url ? ` · ${lastPage(active.page_url)}` : ''} · started {fmtDateTime(active.created_at)}
+                  {isEmail
+                    ? <><Mail size={12} className="inline-icon" /> Email (Autopilot) · {active.contact_email}{active.page_url && <> · <a className="link" href={active.page_url} target="_blank" rel="noreferrer">opportunity</a></>}</>
+                    : <><Globe size={12} className="inline-icon" /> {active.channel}{active.page_url ? ` · ${lastPage(active.page_url)}` : ''}</>}
+                  {' '}· started {fmtDateTime(active.created_at)}
                 </div>
               </div>
               <div className="row" style={{ marginLeft: 'auto' }}>
@@ -141,6 +168,7 @@ export default function Inbox() {
                   {m.role !== 'visitor' && (
                     <span className="bubble-who">{m.role === 'bot' ? <><Bot size={12} /> Bot</> : <><UserRound size={12} /> Team</>}</span>
                   )}
+                  {m.meta?.subject && <span className="bubble-opts">✉ {m.meta.subject}{m.meta.test ? ' · test mode' : ''}</span>}
                   <div className={`bubble ${m.role}`}>{m.content}</div>
                   {m.meta?.options?.length > 0 && <span className="bubble-opts">Buttons: {m.meta.options.join(' · ')}</span>}
                   <span className="bubble-time">{timeAgo(m.created_at)}</span>
@@ -149,11 +177,24 @@ export default function Inbox() {
               <div ref={bottom} />
             </div>
 
+            {isEmail && (
+              <div className="small muted email-hint">
+                Write your email and click <b>Send email</b> (the bot stops for this conversation), or paste the client's emailed reply and click <b>Add their reply</b> so the bot answers it.
+              </div>
+            )}
+            {sendErr && <div className="error" style={{ margin: '0 12px' }}>{sendErr}</div>}
             <form className="composer" onSubmit={send}>
-              <textarea rows={2} value={reply} placeholder={active.status === 'bot' ? 'Type to reply — this pauses the bot for this chat' : 'Reply as PlinkMind team…'}
+              <textarea rows={isEmail ? 4 : 2} value={reply} placeholder={isEmail ? 'Your email, or the client\'s reply…' : active.status === 'bot' ? 'Type to reply — this pauses the bot for this chat' : 'Reply as PlinkMind team…'}
                 onChange={(e) => setReply(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(e); } }} />
-              <button className="btn primary" disabled={!reply.trim()}><Send size={16} /></button>
+                onKeyDown={(e) => { if (!isEmail && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(e); } }} />
+              {isEmail ? (
+                <div className="composer-btns">
+                  <button className="btn primary" disabled={!reply.trim() || !!busy}><Send size={15} /> {busy === 'team_send' ? 'Sending…' : 'Send email'}</button>
+                  <button type="button" className="btn" disabled={!reply.trim() || !!busy} onClick={() => emailAction('add_reply')}>
+                    <ClipboardPaste size={15} /> {busy === 'add_reply' ? 'Bot is answering…' : 'Add their reply'}
+                  </button>
+                </div>
+              ) : <button className="btn primary" disabled={!reply.trim()}><Send size={16} /></button>}
             </form>
           </>
         )}

@@ -10,7 +10,8 @@
 //   { action: "poll", visitor_id, since }        → new messages after `since` (for team replies)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
+import { BTN, botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
+import { aiChat, loadAIConfig } from "./ai.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -149,6 +150,7 @@ async function saveLead(conv: any, existing: any, patch: Record<string, unknown>
   }
   await db.from("conversations").update({ lead_id: data.id }).eq("id", conv.id);
   conv.lead_id = data.id;
+  if (fromFinder) await linkOpportunity(ref, data.id).catch((e) => console.error(e));
   return data;
 }
 
@@ -236,6 +238,54 @@ async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult[
   await emailTeam(k.settings, `📞 ${title}`, `${title}\n\n${body}${site ? `\n\nOpen: ${site}/calls` : ""}`);
 }
 
+// ───────────── AI model for questions the built-in bot doesn't understand ─────────────
+// Only used when an AI model is set up in Bot knowledge. Answers only from your offerings and FAQs.
+async function aiAnswer(question: string, convId: string, k: Knowledge): Promise<string | null> {
+  const ai = await loadAIConfig(db).catch(() => null);
+  if (!ai) return null;
+  const s = k.settings ?? {};
+  const facts = [
+    ...k.offerings.slice(0, 12).map((o) => `- ${o.name}: ${String(o.description ?? "").slice(0, 300)}${o.use_cases ? ` Uses: ${String(o.use_cases).slice(0, 200)}.` : ""}${o.price_range ? ` Price: ${o.price_range}.` : ""}`),
+    ...k.events.slice(0, 5).map((e) => `- Event: ${e.title} on ${new Date(e.start_at).toDateString()}${e.city ? ` in ${e.city}` : ""}`),
+    ...k.faqs.slice(0, 25).map((f) => `Q: ${f.question} A: ${String(f.answer ?? "").slice(0, 250)}`),
+  ].join("\n");
+  const { data: hist } = await db.from("messages").select("role, content").eq("conversation_id", convId).order("created_at", { ascending: false }).limit(8);
+  const history = (hist ?? []).reverse().slice(0, -1).map((m) => ({ role: (m.role === "visitor" ? "user" : "assistant") as "user" | "assistant", content: String(m.content).slice(0, 800) }));
+  try {
+    const text = await aiChat(ai, [
+      {
+        role: "system",
+        content: `You are the website chat assistant of ${s.company_name || "PlinkMind"}. ${s.about ?? ""}\nTone: ${s.tone ?? "friendly and concise"}\n` +
+          `FACTS YOU MAY USE:\n${facts}\n\nRules: answer in under 80 words, plain text, in the visitor's language (English or Hinglish). ` +
+          "Only use the facts above; never invent prices, dates or promises. If the facts don't answer it, say our team can help and suggest booking a call. No links.",
+      },
+      ...history,
+      { role: "user", content: question.slice(0, 1500) },
+    ], { maxTokens: 250, timeoutMs: 25000 });
+    const t = text.trim();
+    if (t.length < 5 || t.length > 1200 || /https?:\/\//i.test(t)) return null;
+    // an amount of money that isn't in your facts → don't send it
+    const known = facts.replace(/[^\d]/g, " ");
+    for (const m of t.match(/(₹|rs\.?|inr|\$)\s?[\d,.]+|[\d,.]+\s?(lakh|lac|crore)/gi) ?? []) {
+      if (!known.includes(m.replace(/[^\d]/g, ""))) return null;
+    }
+    return t;
+  } catch (e) {
+    console.error("AI answer failed", e);
+    return null;
+  }
+}
+
+// A visitor who came from an Autopilot email link (/chat?page=opp-<token>) → mark that opportunity as a lead
+async function linkOpportunity(ref: string | null, leadId: string) {
+  const token = ref?.match(/^opp-([a-f0-9]{16})$/)?.[1];
+  if (!token) return;
+  const { data: ec } = await db.from("conversations").select("id, opportunity_id").eq("email_token", token).maybeSingle();
+  if (!ec?.opportunity_id) return;
+  await db.from("opportunities").update({ lead_id: leadId, bot_stage: "lead", bot_last_at: new Date().toISOString() }).eq("id", ec.opportunity_id);
+  await db.from("conversations").update({ lead_id: leadId, outcome: "lead" }).eq("id", ec.id);
+}
+
 // ───────────── HTTP handler ─────────────
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -285,6 +335,14 @@ Deno.serve(async (req) => {
         try {
           const k = await loadKnowledge();
           const result = botTurn(text, conv.bot_state ?? {}, lead, k);
+          if (result.unknown) {
+            const answer = await aiAnswer(text, conv.id, k);
+            if (answer) {
+              result.replies = [{ content: answer, options: [BTN.call, BTN.demo, BTN.all] }];
+              result.state.fails = 0;
+              result.leadPatch.requirement_append = result.leadPatch.requirement_append ?? text.slice(0, 300);
+            }
+          }
           // A question alone shouldn't create a lead: keep it aside until the visitor shares something real.
           const patch = { ...result.leadPatch } as Record<string, unknown>;
           // deno-lint-ignore no-explicit-any

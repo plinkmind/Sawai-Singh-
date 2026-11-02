@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
-  Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound,
+  Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound, Bot, MessageSquare, Trash, Target,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { supabase, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
@@ -11,10 +12,29 @@ import { PLATFORMS, API_TEMPLATES } from '../finder/platforms';
 
 const TABS = [
   { key: 'new', label: 'New' },
+  { key: 'bot', label: 'Bot talking' },
   { key: 'contacted', label: 'Contacted' },
+  { key: 'waste', label: 'Waste' },
   { key: 'dismissed', label: 'Not relevant' },
   { key: 'sources', label: 'Sources' },
 ];
+const BOT_TALKING = ['emailed', 'sending', 'talking', 'human'];
+
+// which rows each tab shows
+function tabQuery(q, tab) {
+  if (tab === 'bot') return q.eq('status', 'contacted').in('bot_stage', BOT_TALKING);
+  if (tab === 'contacted') return q.eq('status', 'contacted').or('bot_stage.is.null,bot_stage.eq.lead,bot_stage.eq.no_email');
+  return q.eq('status', tab);
+}
+
+const BOT_BADGE = {
+  emailed: { cls: 'bot', text: 'Bot emailed — waiting for reply' },
+  sending: { cls: 'bot', text: 'Bot is sending…' },
+  talking: { cls: 'bot', text: 'Bot is talking with them' },
+  human: { cls: 'warn', text: 'Needs you — open the conversation' },
+  lead: { cls: 'lead', text: 'Interested — in Leads' },
+  no_email: { cls: 'muted', text: 'No email found — contact them on the source site' },
+};
 
 function readName() { try { return localStorage.getItem('pm_outreach_name') ?? ''; } catch { return ''; } }
 
@@ -42,8 +62,9 @@ async function invoke(name, body) {
 }
 
 // ───────────── One opportunity card ─────────────
-function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBlock, settings }) {
+function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBlock, onNotWaste, settings }) {
   const draft = draftFor(o, offering, settings, readName());
+  const badge = o.status !== 'waste' ? BOT_BADGE[o.bot_stage] : null;
   return (
     <div className="card opp">
       <div className="opp-top">
@@ -52,6 +73,16 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         <span className="small muted">{o.source_name} · {timeAgo(o.published_at || o.created_at)}</span>
         {o.budget && <span className="tag muted-tag">{o.budget}</span>}
       </div>
+      {badge && (
+        <div className={`bot-badge ${badge.cls}`}>
+          {badge.cls === 'lead' ? <Target size={13} /> : <Bot size={13} />} {badge.text}
+          {o.bot_stage === 'emailed' && o.followups > 0 && <span className="muted"> · {o.followups} follow-up sent</span>}
+          {o.bot_last_at && <span className="muted"> · {timeAgo(o.bot_last_at)}</span>}
+        </div>
+      )}
+      {o.status === 'waste' && (
+        <div className="bot-badge waste"><Trash size={13} /> Waste: {o.waste_reason || 'not a fit'}</div>
+      )}
       <a className="opp-title" href={o.url} target="_blank" rel="noreferrer">{o.title}</a>
       {o.summary && <p className="clamp opp-summary">{o.summary}</p>}
       <div className="opp-meta">
@@ -73,6 +104,7 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         )}
         {o.status === 'contacted' && (
           <>
+            {o.conversation_id && <Link className="btn sm primary" to={`/inbox?c=${o.conversation_id}`}><MessageSquare size={14} /> Open conversation</Link>}
             <a className="btn sm" href={o.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open source</a>
             {o.lead_id && <a className="btn sm" href="/leads">Open in Leads</a>}
             <span className="spacer" />
@@ -80,6 +112,14 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
           </>
         )}
         {o.status === 'dismissed' && <button className="btn sm ghost" onClick={() => onRestore(o)}>Move back to New</button>}
+        {o.status === 'waste' && (
+          <>
+            {o.conversation_id && <Link className="btn sm" to={`/inbox?c=${o.conversation_id}`}><MessageSquare size={14} /> See conversation</Link>}
+            <a className="btn sm" href={o.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open source</a>
+            <span className="spacer" />
+            <button className="btn sm ghost" onClick={() => onNotWaste(o)} title="You'll handle it yourself">Not waste</button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -523,13 +563,13 @@ export default function Opportunities() {
   const load = async () => {
     if (tab === 'sources') return;
     setLoading(true);
-    const { data, error } = await supabase.from('opportunities').select('*').eq('status', tab)
-      .order(tab === 'new' ? 'match_score' : 'created_at', { ascending: false }).order('created_at', { ascending: false }).limit(200);
+    const { data, error } = await tabQuery(supabase.from('opportunities').select('*'), tab)
+      .order(tab === 'new' ? 'match_score' : tab === 'bot' ? 'bot_last_at' : 'created_at', { ascending: false }).order('created_at', { ascending: false }).limit(200);
     if (error) setError(error.message.includes('opportunities') ? 'Run supabase/migrations/005_finder_calls.sql in Supabase first.' : error.message);
     setRows(data ?? []);
-    const res = await Promise.all(['new', 'contacted', 'dismissed'].map((s) =>
-      supabase.from('opportunities').select('id', { count: 'exact', head: true }).eq('status', s)));
-    setCounts({ new: res[0].count ?? 0, contacted: res[1].count ?? 0, dismissed: res[2].count ?? 0 });
+    const keys = ['new', 'bot', 'contacted', 'waste', 'dismissed'];
+    const res = await Promise.all(keys.map((k) => tabQuery(supabase.from('opportunities').select('id', { count: 'exact', head: true }), k)));
+    setCounts(Object.fromEntries(keys.map((k, i) => [k, res[i].count ?? 0])));
     setLoading(false);
   };
 
@@ -538,6 +578,21 @@ export default function Opportunities() {
     supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle().then(({ data }) => setSettings(data ?? {}));
   }, []);
   useEffect(() => { load(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the bot works in the background: refresh when it changes something
+  useEffect(() => {
+    let t;
+    const ch = supabase.channel('opps')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'opportunities' }, () => { clearTimeout(t); t = setTimeout(load, 1500); })
+      .subscribe();
+    return () => { clearTimeout(t); supabase.removeChannel(ch); };
+  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const notWaste = async (o) => {
+    await supabase.from('opportunities').update({ status: 'contacted', bot_stage: 'human', waste_reason: null }).eq('id', o.id);
+    flash('Moved to Bot talking as "Needs you". The bot will not email them again by itself.');
+    load();
+  };
 
   const runNow = async () => {
     setRunning(true);
@@ -615,6 +670,19 @@ export default function Opportunities() {
         </button>
       </div>
 
+      <div className={`ap-bar ${settings.autopilot_on ? 'on' : ''}`}>
+        <Bot size={18} />
+        {settings.autopilot_on ? (
+          <span>
+            <b>Autopilot is ON.</b> The bot emails new matches of {settings.autopilot_min_score ?? 50}%+ that have an email, answers replies and books calls.
+            {settings.autopilot_test_email && <> <span className="tag warn-tag">Test mode → {settings.autopilot_test_email}</span></>}
+          </span>
+        ) : (
+          <span><b>Autopilot is OFF.</b> Turn it on and the bot contacts strong matches, talks with them and books calls by itself.</span>
+        )}
+        <Link className="btn sm" to="/knowledge#autopilot">{settings.autopilot_on ? 'Settings' : 'Set up Autopilot'}</Link>
+      </div>
+
       <div className="otabs">
         {TABS.map((t) => (
           <button key={t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>
@@ -643,12 +711,14 @@ export default function Opportunities() {
             <div className="empty">
               {tab === 'new'
                 ? <>No new opportunities yet. Add Google Alerts in <button className="link-btn" onClick={() => setTab('sources')}>Sources</button>, then click <b>Find now</b>.</>
+                : tab === 'bot' ? 'The bot is not talking with anyone right now. Turn on Autopilot in Bot knowledge.'
+                : tab === 'waste' ? 'Nothing in Waste. People who say no, or never reply, land here.'
                 : 'Nothing here.'}
             </div>
           ) : shown.map((o) => (
             <OppCard key={o.id} o={o} settings={settings} offering={offerings.find((x) => x.id === o.offering_id)}
               onWrite={openComposer} onContacted={markContacted} onDismiss={(x) => setStatus(x, 'dismissed')}
-              onRestore={(x) => setStatus(x, 'new')} onBlock={block} />
+              onRestore={(x) => setStatus(x, 'new')} onBlock={block} onNotWaste={notWaste} />
           ))}
         </>
       )}

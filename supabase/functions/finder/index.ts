@@ -152,13 +152,14 @@ async function syncAutoSources(offerings: any[], enabled: boolean) {
 async function loadBasics() {
   const [{ data: offerings }, { data: s }] = await Promise.all([
     db.from("offerings").select("id, name, category, keywords, description, use_cases").eq("active", true),
-    db.from("bot_settings").select("finder_min_score, auto_sources, auto_lead_score").eq("id", 1).maybeSingle(),
+    db.from("bot_settings").select("*").eq("id", 1).maybeSingle(),
   ]);
   return {
     offerings: offerings ?? [],
     minScore: s?.finder_min_score ?? 35,
     autoOn: s?.auto_sources ?? true,
-    autoLeadScore: s?.auto_lead_score ?? 70,
+    // when Autopilot is on, the bot decides who becomes a lead (only people who reply with interest)
+    autoLeadScore: s?.autopilot_on ? 0 : s?.auto_lead_score ?? 70,
   };
 }
 

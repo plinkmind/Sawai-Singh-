@@ -52,11 +52,15 @@ plinkmind-sales/
     ├── migrations/007_auto_sources.sql # finder builds its own searches from Offerings
     ├── migrations/008_connectors.sql   # platform connectors (iDEX, tender portals), website import, auto leads
     ├── migrations/009_api_sources.sql  # API sources + server-only API key storage
+    ├── migrations/010_autopilot.sql    # AI sales bot: bot status, email conversations, Waste, AI settings
+    ├── migrations/011_autopilot_schedule.sql # runs the bot every 15 min (edit placeholders)
+    ├── functions/autopilot/            # AI sales bot (index.ts, brain.ts, ai.ts)
     ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts)
     ├── functions/notify/               # Brevo email + call reminders
     └── functions/chat/
         ├── index.ts                    # receives messages, saves chats & leads
-        └── bot.ts                      # PlinkMind's chatbot brain (edit freely)
+        ├── bot.ts                      # PlinkMind's chatbot brain (edit freely)
+        └── ai.ts                       # optional AI model (Ollama etc.) for questions bot.ts doesn't understand
 ```
 
 ---
@@ -116,6 +120,10 @@ In the app, open **Website widget**, copy the one-line script, and paste it befo
 
 Finds public needs and tenders that match your offerings (Google Alerts, RSS feeds, Freelancer.com), lets you email them in one click (Brevo), the chatbot books real call times, and your team gets email + in-app alerts. **Setup steps: see `SETUP-FINDER.md`.**
 
+## Autopilot — AI sales bot
+
+Emails every opportunity with match ≥ 50% that has a published email, talks with them (AI model or simple rules), books calls, puts interested people in **Leads** with an alert, and moves "no" / no reply to **Waste**. Works with a free Ollama model or no AI at all. **Setup steps: see `SETUP-AUTOPILOT.md`.**
+
 ## Marketing pages and outreach
 
 - **`/schools`** and **`/vr-lab-for-schools`**: public landing page and SEO article for schools, with the chatbot and the free toolkit form (downloads become leads). Edit their text in `src/marketing/schoolsContent.js`.
@@ -135,5 +143,5 @@ Finds public needs and tenders that match your offerings (Google Alerts, RSS fee
 3. **Events**: add upcoming expos, demos and webinars with registration links.
 4. Test at `/chat` as a school, a hospital and a builder; check the Leads page fills in.
 
-## Later: smarter replies
-If you ever want free-form AI answers, you can run an open-source model on your own server (for example with Ollama) and call it from `bot.ts` for questions the bot doesn't understand. The rest of the app doesn't change.
+## Smarter replies (optional AI)
+Set an AI model in **Bot knowledge → Autopilot** (Ollama, or any OpenAI-compatible service). The website chatbot then answers questions it doesn't understand from your Offerings and FAQs, and the Autopilot writes its email replies with it. See `SETUP-AUTOPILOT.md`.

@@ -355,3 +355,30 @@ body.widget-body { background: transparent; }
 .draft { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; opacity: .6; }
 .draft.on { opacity: 1; border-color: #c4b5fd; }
 .api-form { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
+
+/* ───────────── Autopilot ───────────── */
+.ap-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; background: #f1f5f9; color: var(--muted); border: 1px solid var(--border); }
+.ap-bar span { flex: 1; min-width: 220px; }
+.ap-bar.on { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+.ap-bar .btn { margin-left: auto; }
+.bot-badge { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 500; padding: 4px 10px; border-radius: 8px; margin: 6px 0 2px; width: fit-content; }
+.bot-badge.bot { background: var(--accent-soft); color: var(--accent); }
+.bot-badge.warn { background: #fff7ed; color: #c2410c; }
+.bot-badge.lead { background: #ecfdf5; color: var(--green); }
+.bot-badge.muted { background: #f1f5f9; color: var(--muted); }
+.bot-badge.waste { background: #fef2f2; color: var(--danger); }
+.on-tag { background: #d1fae5; color: #065f46; }
+.warn-tag { background: #fff7ed; color: #c2410c; }
+.autopilot { border: 1px solid #ddd6fe; scroll-margin-top: 16px; }
+.ap-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.ap-head .card-title { margin: 0; }
+.ap-sub { font-size: 14px; margin: 18px 0 8px; }
+.ap-test { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 4px 0 8px; display: grid; gap: 6px; }
+.ap-reply { white-space: pre-wrap; font: 13px/1.5 Inter, sans-serif; background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 0; }
+.email-hint { padding: 8px 20px 0; }
+.composer-btns { display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 640px) {
+  .composer-btns { flex-direction: row; }
+  .composer:has(.composer-btns) { flex-direction: column; align-items: stretch; }
+}
+.composer-btns .btn { white-space: nowrap; }
