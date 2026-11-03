@@ -109,7 +109,7 @@ async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean
     }
     for (const it of todo.slice(0, FOLLOW_PER_SOURCE)) {
       try {
-        if (host(it.url) !== host(src.url)) continue;
+        if (host(it.url) !== host(src.url) || it.url.includes("#t-")) continue; // table rows have no page of their own
         it.summary = `${it.summary} ${pageText(await fetchHtml(it.url))}`.slice(0, 2500);
       } catch { /* keep the listing text */ }
     }

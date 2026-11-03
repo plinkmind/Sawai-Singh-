@@ -107,7 +107,27 @@ export function extractListing(html: string, baseUrl: string): FoundItem[] {
     const key = url.href.split("#")[0];
     if (!out.has(key)) out.set(key, { url: key, title, summary: after, published_at: null });
   }
+
+  // Tender tables where the title is plain text (no link), e.g. CPPP "Latest Active Tenders":
+  // one item per table row, title = the longest cell, summary = the other cells
+  const titles = new Set([...out.values()].map((i) => i.title.toLowerCase()));
+  for (const row of clean.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+    if (/<a\b[^>]*href/i.test(row) || /<th\b/i.test(row)) continue;
+    const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => cleanText(c[1])).filter(Boolean);
+    if (cells.length < 3) continue;
+    const title = cells.reduce((a, b) => (b.length > a.length ? b : a), "");
+    if (title.length < 15 || title.length > 400 || !/[a-z]{3}/i.test(title) || NAV.test(title) || titles.has(title.toLowerCase())) continue;
+    titles.add(title.toLowerCase());
+    const key = `${base.href.split("#")[0]}#t-${hashText(title)}`;
+    out.set(key, { url: key, title, summary: cells.filter((c) => c !== title).join(" · ").slice(0, 400), published_at: null });
+  }
   return [...out.values()].slice(0, 150);
+}
+
+function hashText(t: string) {
+  let h = 0;
+  for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
 }
 
 // The readable text of a page (for following an item to its own page, and for website import)
