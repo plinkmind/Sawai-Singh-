@@ -390,3 +390,12 @@ body.widget-body { background: transparent; }
 .bulk-bar { position: sticky; top: 8px; z-index: 5; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--text); color: #fff; padding: 8px 12px; border-radius: 10px; margin-bottom: 12px; box-shadow: var(--shadow); }
 .bulk-bar b { margin-right: auto; }
 .bulk-bar .btn.ghost { color: #fff; }
+
+/* Add any platform */
+.add-any { border: 1px solid #ddd6fe; }
+.add-any-row { display: flex; gap: 8px; }
+.add-any-row input { flex: 1; min-width: 0; }
+.probe-result { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: #f8fafc; display: grid; gap: 8px; }
+.probe-list { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; }
+.probe-list .score { margin-right: 6px; }
+@media (max-width: 640px) { .add-any-row { flex-direction: column; } }

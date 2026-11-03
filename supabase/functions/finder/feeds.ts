@@ -8,6 +8,8 @@ export type FoundItem = {
   summary: string;
   published_at: string | null;
   budget?: string | null;
+  contact_email?: string | null; // when the platform gives the contact directly (e.g. IndiaMART enquiries)
+  contact_phone?: string | null;
 };
 
 const UA = "PlinkMind-OpportunityFinder/1.0 (+https://plinkmind.world)";

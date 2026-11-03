@@ -8,7 +8,7 @@ import { supabase, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
 import { draftFor, ALERT_IDEAS } from '../finder/drafts';
-import { PLATFORMS, API_TEMPLATES } from '../finder/platforms';
+import { PLATFORMS, API_TEMPLATES, STATE_PORTALS } from '../finder/platforms';
 
 const TABS = [
   { key: 'new', label: 'New' },
@@ -156,7 +156,10 @@ function ApiForm({ editing, setEditing }) {
       ...p,
       name: p.name || t.name,
       url: t.url,
-      api: { ...(p.api ?? {}), template: id, method: 'GET', auth: t.auth, auth_name: t.auth_name, every_hours: t.every_hours, url_template: t.url_template ?? '' },
+      api: {
+        ...(p.api ?? {}), template: id, method: 'GET', auth: t.auth, auth_name: t.auth_name, every_hours: t.every_hours,
+        url_template: t.url_template ?? '', items_path: t.items_path ?? '', map: t.map ?? {}, trust_all: !!t.trust_all,
+      },
     }));
   };
 
@@ -209,6 +212,10 @@ function ApiForm({ editing, setEditing }) {
         </label>
       </div>
 
+      <label className="check" style={{ margin: '4px 0 10px' }}>
+        <input type="checkbox" checked={!!api.trust_all} onChange={(e) => setApi('trust_all', e.target.checked)} />
+        <span>Every result is a real enquiry for us — add all of them (no match filter). Use for your own enquiry inboxes like IndiaMART.</span>
+      </label>
       <button type="button" className="link-btn" onClick={() => setAdv((v) => !v)}>
         <ChevronDown size={14} className="inline-icon" /> Advanced (found automatically — change only if the test shows wrong fields)
       </button>
@@ -223,6 +230,8 @@ function ApiForm({ editing, setEditing }) {
           <label className="field"><span>Description field</span><input value={api.map?.summary ?? ''} placeholder="auto" onChange={(e) => setMap('summary', e.target.value)} /></label>
           <label className="field"><span>Date field</span><input value={api.map?.date ?? ''} placeholder="auto" onChange={(e) => setMap('date', e.target.value)} /></label>
           <label className="field"><span>Budget / value field</span><input value={api.map?.budget ?? ''} placeholder="auto" onChange={(e) => setMap('budget', e.target.value)} /></label>
+          <label className="field"><span>Contact email field</span><input value={api.map?.email ?? ''} placeholder="auto" onChange={(e) => setMap('email', e.target.value)} /></label>
+          <label className="field"><span>Contact phone field</span><input value={api.map?.phone ?? ''} placeholder="auto" onChange={(e) => setMap('phone', e.target.value)} /></label>
           <label className="field"><span>Link template (if items have no link)</span><input value={api.url_template ?? ''} placeholder="https://site.com/item/{id}" onChange={(e) => setApi('url_template', e.target.value)} /></label>
           {(api.method ?? 'GET') === 'POST' && (
             <label className="field" style={{ gridColumn: '1 / -1' }}><span>POST body (JSON)</span>
@@ -282,6 +291,40 @@ function Sources({ offerings }) {
     setAutoOn(next);
     await supabase.from('bot_settings').update({ auto_sources: next }).eq('id', 1);
     sync();
+  };
+
+  // "Add any platform": paste an address, the finder works out how to read it
+  const [probe, setProbe] = useState({ url: '', loading: false, result: null, error: '' });
+  const [stateCode, setStateCode] = useState('');
+  const check = async (e) => {
+    e?.preventDefault();
+    let url = probe.url.trim();
+    if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`;
+    setProbe((p) => ({ ...p, url, loading: true, result: null, error: '' }));
+    try {
+      const r = await invoke('finder', { action: 'detect', url });
+      setProbe((p) => ({ ...p, loading: false, result: r }));
+    } catch (err) {
+      setProbe((p) => ({ ...p, loading: false, error: err.message }));
+    }
+  };
+  const addDetected = async () => {
+    const r = probe.result;
+    if (r.kind === 'api') {
+      setEditing({ kind: 'api', active: true, name: r.name, url: r.url, api: { template: 'custom', method: 'GET', auth: r.needs_key ? 'header' : 'none', auth_name: 'X-API-Key', every_hours: 3 } });
+      return;
+    }
+    if (rows.some((x) => x.url === r.url)) { setError('This address is already one of your sources.'); return; }
+    const { data, error: e } = await supabase.from('opportunity_sources')
+      .insert({ name: r.name, kind: r.kind, url: r.url, follow: false, preset: r.kind === 'webpage' ? 'any' : null, active: true }).select().single();
+    if (e) return setError(e.message);
+    setProbe({ url: '', loading: false, result: null, error: '' });
+    await load();
+    test(data);
+  };
+  const connectState = () => {
+    const st = STATE_PORTALS.find((x) => x.code === stateCode);
+    if (st) connect({ preset: `state-${st.code}`, name: `${st.name} — state tenders`, kind: 'webpage', url: st.url, follow: false });
   };
 
   const connect = async (p) => {
@@ -355,6 +398,49 @@ function Sources({ offerings }) {
     <>
       {error && !editing && <div className="error">{error}</div>}
 
+      <div className="card add-any">
+        <h2 className="card-title"><Globe size={16} className="inline-icon" /> Add any platform</h2>
+        <p className="small muted" style={{ marginTop: -6 }}>
+          Paste the address of any page that lists requirements, tenders, projects or news: a portal, a directory, a blog, an RSS feed or an API.
+          The app checks how to read it and shows what it finds before you add it.
+        </p>
+        <form className="add-any-row" onSubmit={check}>
+          <input value={probe.url} placeholder="e.g. https://etender.up.nic.in/nicgep/app" onChange={(e) => setProbe((p) => ({ ...p, url: e.target.value }))} />
+          <button className="btn primary" disabled={probe.loading || !probe.url.trim()}>
+            <FlaskConical size={15} /> {probe.loading ? 'Checking…' : 'Check'}
+          </button>
+        </form>
+        {probe.error && <div className="error" style={{ marginTop: 10 }}>{probe.error}</div>}
+        {probe.result && (
+          <div className="probe-result">
+            {probe.result.error ? <div className="error">{probe.result.error}</div> : (
+              <>
+                <div>
+                  <span className="tag">{probe.result.kind === 'rss' ? 'News feed (RSS)' : probe.result.kind === 'api' ? 'API' : 'Web page list'}</span>{' '}
+                  <b>{probe.result.name}</b>
+                </div>
+                {probe.result.note && <div className="small muted">{probe.result.note}</div>}
+                {!probe.result.needs_key && (
+                  <div className="small">Found <b>{probe.result.total}</b> items · <b>{probe.result.matching}</b> match your offerings right now.</div>
+                )}
+                {probe.result.preview?.length > 0 && (
+                  <ul className="probe-list">
+                    {probe.result.preview.map((i) => <li key={i.url}><span className={`score ${scoreCls(i.score)}`}>{i.score}%</span> {i.title}</li>)}
+                  </ul>
+                )}
+                {!probe.result.preview?.length && probe.result.sample?.length > 0 && (
+                  <div className="small muted">Examples: {probe.result.sample.join(' · ')}</div>
+                )}
+                <div className="row">
+                  <button className="btn primary sm" onClick={addDetected}><Plus size={14} /> {probe.result.kind === 'api' ? 'Set up as API' : 'Add this platform'}</button>
+                  <span className="small muted">It will be checked every 3 hours with your other sources.</span>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="card">
         <h2 className="card-title"><Plug size={16} className="inline-icon" /> Connect a platform</h2>
         <p className="small muted" style={{ marginTop: -6 }}>One click. The finder checks connected platforms every 3 hours and only reads pages the site allows (robots.txt).</p>
@@ -375,6 +461,19 @@ function Sources({ offerings }) {
               </div>
             );
           })}
+          <div className="platform">
+            <div className="platform-head"><Plug size={18} /><b>State tender portals</b></div>
+            <p className="small muted">Latest tenders from your state's eProcurement portal. Connect as many states as you sell in.</p>
+            <select value={stateCode} onChange={(e) => setStateCode(e.target.value)}>
+              <option value="">Choose a state…</option>
+              {STATE_PORTALS.map((st) => (
+                <option key={st.code} value={st.code}>{st.name}{connected.has(`state-${st.code}`) ? ' ✓ connected' : ''}</option>
+              ))}
+            </select>
+            <button className="btn sm primary" onClick={connectState} disabled={!stateCode}>
+              {connected.has(`state-${stateCode}`) ? <><CheckCircle2 size={14} /> Connected · Test</> : <><Plug size={14} /> Connect</>}
+            </button>
+          </div>
         </div>
       </div>
 

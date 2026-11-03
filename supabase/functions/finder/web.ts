@@ -62,6 +62,22 @@ export async function robotsAllowed(url: string): Promise<boolean> {
 }
 
 // ───────────── fetching ─────────────
+// Reads any address once (robots.txt respected) and tells what it is: page, feed or data
+export async function probeUrl(url: string): Promise<{ type: string; text: string; finalUrl: string }> {
+  if (!/^https?:\/\//i.test(url)) throw new Error("Address must start with https://");
+  if (!(await robotsAllowed(url))) throw new Error("This site's robots.txt does not allow automated reading of this page, so it can't be used");
+  const res = await fetch(url, {
+    headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.5" },
+    redirect: "follow",
+    signal: AbortSignal.timeout(20000),
+  });
+  if (res.status === 401 || res.status === 403) throw new Error(`The site refused access (${res.status}). It may need a login or an API key`);
+  if (!res.ok) throw new Error(`Page answered ${res.status}`);
+  const text = await res.text();
+  if (text.length > 4_000_000) throw new Error("Page is too large");
+  return { type: res.headers.get("content-type") ?? "", text, finalUrl: res.url || url };
+}
+
 export async function fetchHtml(url: string): Promise<string> {
   if (!/^https?:\/\//i.test(url)) throw new Error("Address must start with https://");
   if (!(await robotsAllowed(url))) throw new Error("This site's robots.txt does not allow automated reading of this page");

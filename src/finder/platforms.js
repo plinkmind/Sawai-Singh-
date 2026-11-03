@@ -58,6 +58,22 @@ export const PLATFORMS = [
   },
 ];
 
+// State eProcurement portals (NIC GePNIC). Each home page has a public "Latest Tenders" list.
+// Checked Nov 2026; Maharashtra's portal does not allow automated reading, so it isn't listed.
+export const STATE_PORTALS = [
+  { code: 'up', name: 'Uttar Pradesh', url: 'https://etender.up.nic.in/nicgep/app' },
+  { code: 'rj', name: 'Rajasthan', url: 'https://eproc.rajasthan.gov.in/nicgep/app' },
+  { code: 'mp', name: 'Madhya Pradesh', url: 'https://mptenders.gov.in/nicgep/app' },
+  { code: 'dl', name: 'Delhi', url: 'https://govtprocurement.delhi.gov.in/nicgep/app' },
+  { code: 'hr', name: 'Haryana', url: 'https://etenders.hry.nic.in/nicgep/app' },
+  { code: 'pb', name: 'Punjab', url: 'https://eproc.punjab.gov.in/nicgep/app' },
+  { code: 'uk', name: 'Uttarakhand', url: 'https://uktenders.gov.in/nicgep/app' },
+  { code: 'kl', name: 'Kerala', url: 'https://etenders.kerala.gov.in/nicgep/app' },
+  { code: 'tn', name: 'Tamil Nadu', url: 'https://tntenders.gov.in/nicgep/app' },
+  { code: 'wb', name: 'West Bengal', url: 'https://wbtenders.gov.in/nicgep/app' },
+  { code: 'od', name: 'Odisha', url: 'https://tendersodisha.gov.in/nicgep/app' },
+];
+
 // Ready-made API settings. Pick one in "Connect an API", paste your key, and test.
 // {query} in the address is replaced by your search words (one search per comma).
 // Check each provider's plan and terms: some free plans are for testing only or have daily limits.
@@ -97,5 +113,16 @@ export const API_TEMPLATES = [
     url: 'https://www.freelancer.com/api/projects/0.1/projects/active/?query={query}&limit=50&full_description=true',
     auth: 'header', auth_name: 'freelancer-oauth-v1', every_hours: 3,
     url_template: 'https://www.freelancer.com/projects/{seo_url}',
+  },
+  {
+    id: 'indiamart',
+    name: 'IndiaMART (your enquiries & buy leads)',
+    hint: 'For paid IndiaMART sellers. seller.indiamart.com → Lead Manager → ⋮ → Import/Export Leads → Pull API → Generate Key. Every enquiry comes in with name, phone and email, and the Autopilot bot replies to it.',
+    url: 'https://mapi.indiamart.com/wservce/crm/crmListing/v2/?start_time={from_ist}&end_time={to_ist}',
+    auth: 'query', auth_name: 'glusr_crm_key', every_hours: 1,
+    items_path: 'RESPONSE',
+    map: { title: 'SUBJECT|QUERY_PRODUCT_NAME', summary: 'QUERY_MESSAGE', date: 'QUERY_TIME', id: 'UNIQUE_QUERY_ID', email: 'SENDER_EMAIL', phone: 'SENDER_MOBILE', name: 'SENDER_NAME', company: 'SENDER_COMPANY' },
+    url_template: 'https://seller.indiamart.com/leadmanager/#{UNIQUE_QUERY_ID}',
+    trust_all: true,
   },
 ];

@@ -70,10 +70,17 @@ On the **Calls** page, click **Turn on desktop alerts** so popups also show when
    - If a platform says *robots.txt does not allow…* or *No items found*, that site blocks automatic reading or loads its list with JavaScript; it can't be used, and the others keep working.
 3. In **Bot knowledge**, **Add to Leads automatically from match %** (default 70): strong matches go straight into your Leads pipeline.
 
+## Step 7a — Add any platform in one box
+
+**Opportunities → Sources → Add any platform**: paste the address of any page that lists requirements, tenders or projects (a portal, directory, blog, RSS feed or API) and click **Check**. The app finds the best way to read it (the site's own feed if it has one, otherwise the list on the page), shows what it found and how many match your offerings, then **Add this platform**.
+- **State tender portals**: pick your state in the *State tender portals* card → **Connect**. 11 states are ready (UP, Rajasthan, MP, Delhi, Haryana, Punjab, Uttarakhand, Kerala, Tamil Nadu, West Bengal, Odisha).
+- If it says *needs a login* or *No list found*, the site can't be read automatically (login, JavaScript or robots.txt). Use its API, or a Google Alert with `site:thatsite.com "your keyword"`.
+
 ## Step 7b — Connect any platform's API (optional)
 
 **Opportunities → Sources → Connect an API**:
-1. Pick a ready platform (GNews, NewsAPI, SerpApi, Freelancer with token) or **Custom API**.
+1. Pick a ready platform (IndiaMART enquiries, GNews, NewsAPI, SerpApi, Freelancer with token) or **Custom API**.
+   - **IndiaMART** (paid sellers): seller.indiamart.com → Lead Manager → ⋮ → Import/Export Leads → **Pull API** → Generate Key. Every enquiry arrives with name, phone and email and skips the match filter, so the Autopilot bot replies within minutes. Don't click Test twice within 5 minutes (IndiaMART allows one request per 5 minutes).
 2. Paste your **API key**. It is stored on the server only; the app shows just "Key saved".
 3. Search words: leave empty to use your offerings, or type e.g. `VR lab tender, drone survey`.
 4. **Test before saving** shows what the API returns and which fields were used. Then **Save**.

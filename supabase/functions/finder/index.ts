@@ -23,8 +23,9 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { fetchFeed, fetchFreelancer, type FoundItem } from "./feeds.ts";
 import { extractContacts, scoreItem } from "./match.ts";
 import { wantedSources } from "./auto.ts";
-import { extractListing, fetchHtml, importSite, pageText } from "./web.ts";
+import { extractListing, fetchHtml, importSite, pageText, probeUrl } from "./web.ts";
 import { fetchApi, type ApiConfig } from "./api.ts";
+import { parseFeed } from "./feeds.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -118,18 +119,79 @@ async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean
 }
 
 // deno-lint-ignore no-explicit-any
-function score(items: FoundItem[], offerings: any[], hint: string | null, minScore: number) {
+// trust = every item is a real enquiry (e.g. IndiaMART): always kept, at least 90%
+function score(items: FoundItem[], offerings: any[], hint: string | null, minScore: number, trust = false) {
   const cutoff = Date.now() - MAX_AGE_DAYS * 86400000;
   return items
     .filter((i) => !i.published_at || new Date(i.published_at).getTime() >= cutoff)
     .map((i) => {
       const m = scoreItem(i.title, i.summary, offerings, hint);
+      if (trust) {
+        m.offering_id = m.offering_id ?? hint ?? offerings[0]?.id ?? null;
+        m.score = Math.max(m.score, 90);
+      }
       const c = extractContacts(`${i.title} ${i.summary}`);
-      return { ...i, ...m, contact_email: c.email, contact_phone: c.phone };
+      return { ...i, ...m, contact_email: i.contact_email ?? c.email, contact_phone: i.contact_phone ?? c.phone };
     })
     .filter((i) => i.offering_id && i.score >= minScore)
     .sort((a, b) => b.score - a.score);
 }
+
+// ───────────── "Add any platform": find the best way to read an address ─────────────
+// deno-lint-ignore no-explicit-any
+async function detectSource(url: string, offerings: any[], minScore: number) {
+  if (!/^https?:\/\/[^/]+\.[^/]+/i.test(url)) return { error: "Paste the full address, starting with https://" };
+  const p = await probeUrl(url);
+  // deno-lint-ignore no-explicit-any
+  const result = (kind: string, src: string, name: string, items: FoundItem[], note = "") => {
+    const scored = score(items, offerings, null, 0);
+    return {
+      kind, url: src, name: name.slice(0, 80) || new URL(src).hostname, note,
+      total: items.length,
+      matching: scored.filter((i) => i.score >= minScore).length,
+      preview: scored.slice(0, 6).map((i) => ({ title: i.title, url: i.url, score: i.score })),
+      sample: items.slice(0, 4).map((i) => i.title),
+    };
+  };
+  const host = new URL(p.finalUrl).hostname.replace(/^www\./, "");
+  const t = p.text.trimStart();
+
+  if (/json/i.test(p.type) || /^[\[{]/.test(t)) {
+    try {
+      const r = await fetchApi(url, { auth: "none" }, null, "");
+      return result("api", url, host, r.items, "This address returns data (an API). Save it as an API source.");
+    } catch (e) {
+      return { kind: "api", url, name: host, needs_key: true, note: `This is an API (${(e as Error).message}). Use "Connect an API" and add its key.` };
+    }
+  }
+  if (/^(<\?xml[^>]*>\s*)?<(rss|feed|rdf:RDF)\b/i.test(t)) {
+    return result("rss", url, cleanTitle(t) || host, parseFeed(p.text));
+  }
+  // a web page: prefer its own RSS feed when it has one
+  const feedHref = p.text.match(/<link[^>]+type=["']application\/(?:rss|atom)\+xml["'][^>]*>/i)?.[0]?.match(/href=["']([^"']+)["']/i)?.[1];
+  const pageName = cleanTitle(p.text) || host;
+  if (feedHref) {
+    try {
+      const feedUrl = new URL(feedHref.replace(/&amp;/g, "&"), p.finalUrl).href;
+      const items = await fetchFeed(feedUrl);
+      if (items.length) return result("rss", feedUrl, pageName, items, "Found this site's own news feed: the most reliable way to watch it.");
+    } catch { /* fall back to the page */ }
+  }
+  const items = extractListing(p.text, p.finalUrl);
+  if (!items.length) {
+    const login = /<input[^>]+type=["']?password/i.test(p.text);
+    return {
+      kind: "webpage", url, name: pageName, total: 0, matching: 0, preview: [], sample: [],
+      error: login
+        ? "This page needs a login, so the app can't read it. Use the platform's API (Connect an API) or a Google Alert instead."
+        : `No list found on this page. It may load its list with JavaScript. Try a Google Alert for: site:${host} "your keyword"`,
+    };
+  }
+  return result("webpage", p.finalUrl, pageName, items);
+}
+
+const cleanTitle = (html: string) =>
+  (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").replace(/&amp;/g, "&").trim();
 
 // ───────────── automatic sources ─────────────
 // deno-lint-ignore no-explicit-any
@@ -209,7 +271,7 @@ async function run() {
     await Promise.all(list.slice(b, b + 6).map(async (src) => {
       try {
         const raw = await fetchSource(src, { offerings });
-        const items = score(raw, offerings, src.offering_id, minScore);
+        const items = score(raw, offerings, src.offering_id, minScore, !!src.api?.trust_all);
         let saved = 0;
         if (items.length) {
           const rows = items.slice(0, 40).map((i) => ({
@@ -288,7 +350,7 @@ Deno.serve(async (req) => {
       } else {
         items = await fetchSource(src, { useSeen: false, follow: !!body.follow, offerings });
       }
-      const scored = score(items, offerings, body.offering_id ?? null, 0);
+      const scored = score(items, offerings, body.offering_id ?? null, 0, !!body.api?.trust_all);
       return json({
         total: items.length,
         matching: scored.filter((i) => i.score >= minScore).length,
@@ -296,6 +358,12 @@ Deno.serve(async (req) => {
         preview: scored.slice(0, 10).map((i) => ({ title: i.title, url: i.url, score: i.score, matched: i.matched })),
         unmatched: items.length && !scored.length ? items.slice(0, 5).map((i) => i.title) : [],
       });
+    }
+
+    // "Add any platform": paste any address, the finder works out how to read it
+    if (body?.action === "detect") {
+      const { offerings, minScore } = await loadBasics();
+      return json(await detectSource(String(body.url ?? "").trim(), offerings, minScore));
     }
 
     if (body?.action === "save_secret") {
