@@ -55,8 +55,10 @@ plinkmind-sales/
     ├── migrations/010_autopilot.sql    # AI sales bot: bot status, email conversations, Waste, AI settings
     ├── migrations/011_autopilot_schedule.sql # runs the bot every 15 min (edit placeholders)
     ├── migrations/012_delete_opportunities.sql # bulk delete on Opportunities
-    ├── functions/autopilot/            # AI sales bot (index.ts, brain.ts, ai.ts)
-    ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts)
+    ├── migrations/013_advanced.sql     # AI fit, deadlines, lead temperature, next steps, tracking, scoreboard
+    ├── migrations/014_advanced_schedule.sql # daily to-do email + Monday report (edit placeholders)
+    ├── functions/autopilot/            # AI sales bot (index.ts, brain.ts, ai.ts, extras.ts)
+    ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts)
     ├── functions/notify/               # Brevo email + call reminders
     └── functions/chat/
         ├── index.ts                    # receives messages, saves chats & leads
@@ -120,6 +122,10 @@ In the app, open **Website widget**, copy the one-line script, and paste it befo
 ## Opportunity Finder, Calls & Alerts
 
 Finds public needs and tenders that match your offerings (Google Alerts, RSS feeds, Freelancer.com), lets you email them in one click (Brevo), the chatbot books real call times, and your team gets email + in-app alerts. **Setup steps: see `SETUP-FINDER.md`.**
+
+## Advanced features (batch 1)
+
+Tender PDF reading, deadlines, AI double-check, Save to PlinkMind button, proposals, hot/warm/cold leads, next steps, daily and weekly emails, source scoreboard, open tracking, installable app. **Setup: see `UPDATE-BATCH1.md`.**
 
 ## Autopilot — AI sales bot
 

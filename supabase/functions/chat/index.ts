@@ -12,6 +12,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { BTN, botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
 import { aiChat, loadAIConfig } from "./ai.ts";
+import { b64, makeIcs, meetingLink } from "./extras.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -186,9 +187,9 @@ async function upcomingSlots(settings: any): Promise<Slot[]> {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Team alert email through Brevo (skipped quietly if email isn't set up yet)
 // deno-lint-ignore no-explicit-any
-async function emailTeam(settings: any, subject: string, text: string) {
+async function emailTeam(settings: any, subject: string, text: string, attachments?: { name: string; content: string }[], toOverride?: string[]) {
   const key = Deno.env.get("BREVO_API_KEY");
-  const to = String(settings?.alert_emails ?? "").split(/[,;\s]+/).filter((e) => EMAIL_RE.test(e));
+  const to = toOverride ?? String(settings?.alert_emails ?? "").split(/[,;\s]+/).filter((e) => EMAIL_RE.test(e));
   if (!key || !to.length || !EMAIL_RE.test(String(settings?.sender_email ?? ""))) return;
   try {
     const res = await fetch("https://api.brevo.com/v3/smtp/email", {
@@ -199,6 +200,7 @@ async function emailTeam(settings: any, subject: string, text: string) {
         to: to.map((email) => ({ email })),
         subject,
         textContent: text,
+        ...(attachments?.length ? { attachment: attachments } : {}),
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -210,9 +212,10 @@ async function emailTeam(settings: any, subject: string, text: string) {
 }
 
 // deno-lint-ignore no-explicit-any
-async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult["booking"]>, k: Knowledge) {
+async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult["booking"]>, k: Knowledge): Promise<string | null> {
   const offering = k.offerings.find((o) => o.id === lead?.offering_id);
   const topic = [booking.kind === "demo" ? "Demo" : null, offering?.name ?? lead?.interest].filter(Boolean).join(" · ") || null;
+  const meet = booking.iso ? meetingLink(k.settings?.meeting_link_base, crypto.randomUUID().replace(/-/g, "").slice(0, 16)) : null;
   const { data: call, error } = await db.from("calls").insert({
     lead_id: lead?.id ?? null,
     conversation_id: conv.id,
@@ -225,17 +228,34 @@ async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult[
     requested_time: booking.label,
     status: booking.iso ? "scheduled" : "requested",
     booked_via: "chatbot",
+    meet_url: meet,
   }).select().single();
-  if (error) return console.error(error);
+  if (error) { console.error(error); return null; }
 
   const who = [call.name, call.organization].filter(Boolean).join(", ") || "A website visitor";
   const when = booking.iso ? `${booking.label} (India time)` : `asked for "${booking.label}" — set the time in Calls`;
   const title = booking.iso ? `New call booked: ${who}` : `Call requested: ${who}`;
   const body = [`When: ${when}`, call.phone && `Phone: ${call.phone}`, call.email && `Email: ${call.email}`, topic && `About: ${topic}`]
     .filter(Boolean).join("\n");
-  await db.from("alerts").insert({ kind: "call_booked", title, body, link: "/calls" });
+  const bodyFull = `${body}${meet ? `\nVideo link: ${meet}` : ""}`;
+  await db.from("alerts").insert({ kind: "call_booked", title, body: bodyFull, link: "/calls" });
   const site = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
-  await emailTeam(k.settings, `📞 ${title}`, `${title}\n\n${body}${site ? `\n\nOpen: ${site}/calls` : ""}`);
+  // calendar invite (.ics) for the team, and for the visitor when they gave an email
+  const invite = booking.iso && EMAIL_RE.test(String(k.settings?.sender_email ?? ""))
+    ? [{ name: "invite.ics", content: b64(makeIcs({
+        uid: call.id, startIso: booking.iso, title: `${k.settings?.company_name || "PlinkMind"} × ${call.organization || call.name || "call"}`,
+        description: `Call about: ${topic ?? "your requirement"}${call.phone ? `\nPhone: ${call.phone}` : ""}`,
+        url: meet, organizer: String(k.settings.sender_email), attendee: call.email,
+      })) }]
+    : undefined;
+  await emailTeam(k.settings, `📞 ${title}`, `${title}\n\n${bodyFull}${site ? `\n\nOpen: ${site}/calls` : ""}`, invite);
+  if (invite && call.email && EMAIL_RE.test(call.email)) {
+    await emailTeam(k.settings, `Your call with ${k.settings?.company_name || "PlinkMind"} — ${booking.label}`,
+      `Hello${call.name ? ` ${call.name}` : ""},\n\nYour call with ${k.settings?.company_name || "PlinkMind"} is confirmed for ${booking.label} (India time).` +
+      `${meet ? `\nVideo call link (or we'll phone you): ${meet}` : ""}\nA calendar invite is attached.\n\nRegards,\n${k.settings?.company_name || "PlinkMind"} team`,
+      invite, [call.email]);
+  }
+  return meet;
 }
 
 // ───────────── AI model for questions the built-in bot doesn't understand ─────────────
@@ -360,7 +380,8 @@ Deno.serve(async (req) => {
             }
           }
           const saved = await saveLead(conv, lead, patch);
-          if (result.booking) await createCall(conv, saved ?? lead, result.booking, k);
+          const meet = result.booking ? await createCall(conv, saved ?? lead, result.booking, k) : null;
+          if (meet) result.replies.push({ content: `📹 Video call link (or we'll phone you): ${meet}${(saved ?? lead)?.email ? "\nWe've emailed you a calendar invite." : ""}` });
           await db
             .from("conversations")
             .update({ bot_state: result.state, ...(result.handoff ? { status: "human" } : {}) })

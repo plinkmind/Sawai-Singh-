@@ -119,7 +119,10 @@ export function extractListing(html: string, baseUrl: string): FoundItem[] {
     const title = cleanText(m[2] || m[1].match(/title\s*=\s*["']([^"']+)["']/i)?.[1] || "");
     if (title.length < 5 || title.length > 400 || !/[a-z]/i.test(title) || NAV.test(title)) continue;
     if (url.href === base.href) continue;
-    const after = cleanText(clean.slice(re.lastIndex, re.lastIndex + 1500)).slice(0, 400);
+    // the text right after the link, up to the next row / list item / link (so rows don't mix)
+    const tail = clean.slice(re.lastIndex, re.lastIndex + 1500);
+    const stop = tail.search(/<\/tr>|<\/li>|<a\b/i);
+    const after = cleanText(stop >= 0 ? tail.slice(0, stop) : tail).slice(0, 400);
     const key = url.href.split("#")[0];
     if (!out.has(key)) out.set(key, { url: key, title, summary: after, published_at: null });
   }

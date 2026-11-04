@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { PhoneCall, Plus, Phone, Mail, MessagesSquare, Check, X, Clock, BellRing, CalendarClock, Bell } from 'lucide-react';
+import { PhoneCall, Plus, Phone, Mail, MessagesSquare, Check, X, Clock, BellRing, CalendarClock, Bell, Video } from 'lucide-react';
 import { supabase, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
@@ -55,6 +55,7 @@ function CallCard({ c, onStatus, onReschedule }) {
         {c.topic && <div className="small muted">{c.topic}</div>}
         <div className="call-links">
           {c.phone && <a className="btn sm primary" href={`tel:${c.phone}`}><Phone size={14} /> {c.phone}</a>}
+          {c.meet_url && <a className="btn sm" href={c.meet_url} target="_blank" rel="noreferrer"><Video size={14} /> Join video call</a>}
           {c.email && <a className="btn sm" href={`mailto:${c.email}`}><Mail size={14} /> Email</a>}
           {c.conversation_id && <Link className="btn sm" to={`/inbox?c=${c.conversation_id}`}><MessagesSquare size={14} /> Chat</Link>}
         </div>

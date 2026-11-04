@@ -15,6 +15,8 @@ import Events from './pages/Events';
 import Knowledge from './pages/Knowledge';
 import WidgetSetup from './pages/WidgetSetup';
 import ChatWidget from './pages/ChatWidget';
+import SavePost from './pages/SavePost';
+import Proposal from './pages/Proposal';
 import SchoolsLanding from './marketing/SchoolsLanding';
 import VrLabArticle from './marketing/VrLabArticle';
 
@@ -51,6 +53,10 @@ export default function App() {
       ) : !session ? (
         <Route path="*" element={<Login />} />
       ) : (
+        <>
+        {/* full-page tools without the sidebar */}
+        <Route path="/save" element={<SavePost />} />
+        <Route path="/proposal/:id" element={<Proposal />} />
         <Route element={<Layout session={session} />}>
           <Route index element={<Dashboard />} />
           <Route path="inbox" element={<Inbox />} />
@@ -65,6 +71,7 @@ export default function App() {
           <Route path="widget" element={<WidgetSetup />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
+        </>
       )}
     </Routes>
   );

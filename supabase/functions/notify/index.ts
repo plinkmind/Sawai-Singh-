@@ -7,6 +7,8 @@
 //   { action: "send_opportunity_email", opportunity_id, to, subject, body }  → logged-in user
 //   { action: "test_email" }                                                → logged-in user; emails the alert addresses
 //   { action: "reminders" }                                                 → cron; calls starting in ≤ 30 min
+//   { action: "daily" }   → cron 9:15 am: leads waiting, next steps due, tenders closing soon, AI lead scores
+//   { action: "weekly" }  → cron Monday 9 am (or "Send report now"): weekly report email + CSV backup of leads
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -36,7 +38,7 @@ const alertList = (s: Record<string, unknown>) =>
   String(s.alert_emails ?? "").split(/[,;\s]+/).map((e) => e.trim()).filter((e) => EMAIL_RE.test(e));
 
 // Sends one email through Brevo's transactional API
-async function brevo(to: string[], subject: string, text: string, s: Record<string, unknown>) {
+async function brevo(to: string[], subject: string, text: string, s: Record<string, unknown>, attachment?: { name: string; content: string }[]) {
   if (!BREVO_API_KEY) throw new Error("Email is not set up: add the BREVO_API_KEY secret in Supabase.");
   const senderEmail = String(s.sender_email ?? "");
   if (!EMAIL_RE.test(senderEmail)) throw new Error("Set a sender email (verified in Brevo) in Bot knowledge → Email & alerts.");
@@ -49,6 +51,7 @@ async function brevo(to: string[], subject: string, text: string, s: Record<stri
       replyTo: { email: senderEmail },
       subject,
       textContent: text,
+      ...(attachment?.length ? { attachment } : {}),
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -90,7 +93,7 @@ async function sendOpportunityEmail(body: any, sentBy: string) {
 
   // the opportunity becomes a lead in the pipeline (or updates the one already linked)
   let leadId = opp.lead_id;
-  const note = `Opportunity: ${opp.title}\n${opp.url}\nEmailed ${to} on ${fmtIST(new Date().toISOString())}`;
+  const note = `Opportunity: ${opp.title}\n${opp.url}\nEmailed ${to} on ${fmtIST(new Date(Date.now()).toISOString())}`;
   if (leadId) {
     const { data: lead } = await db.from("leads").select("notes").eq("id", leadId).maybeSingle();
     await db.from("leads").update({ notes: [lead?.notes, note].filter(Boolean).join("\n") }).eq("id", leadId);
@@ -105,7 +108,7 @@ async function sendOpportunityEmail(body: any, sentBy: string) {
     }).select("id").single();
     leadId = lead?.id ?? null;
   }
-  await db.from("opportunities").update({ status: "contacted", sent_at: new Date().toISOString(), contact_email: to, lead_id: leadId }).eq("id", opp.id);
+  await db.from("opportunities").update({ status: "contacted", sent_at: new Date(Date.now()).toISOString(), contact_email: to, lead_id: leadId }).eq("id", opp.id);
   return { ok: true, lead_id: leadId };
 }
 
@@ -153,12 +156,145 @@ async function reminders() {
   return { reminded };
 }
 
+// ───────────── Daily check (cron, 9:15 am India time) ─────────────
+const IST = 330 * 60000;
+const istEndOfToday = () => {
+  const d = new Date(Date.now() + IST);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 23, 59, 59) - IST).toISOString();
+};
+const fmtDay = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short" });
+
+async function daily() {
+  const s = await getSettings();
+  const to = alertList(s);
+  const now = Date.now();
+  const sections: string[] = [];
+  const out: Record<string, number> = {};
+
+  // 1. leads nobody touched for X days
+  const staleDays = Math.max(1, Number(s.stale_days ?? 5));
+  const { data: stale } = await db.from("leads").select("id, name, organization, stage, phone, email, updated_at, stale_alerted_at")
+    .in("stage", ["new", "qualified", "demo_booked", "proposal"]).lt("updated_at", new Date(now - staleDays * 86400000).toISOString())
+    .order("updated_at").limit(50);
+  const staleNew = (stale ?? []).filter((l) => !l.stale_alerted_at || new Date(l.stale_alerted_at) < new Date(l.updated_at) || now - new Date(l.stale_alerted_at).getTime() > 7 * 86400000);
+  if (staleNew.length) {
+    sections.push(`⏳ Leads waiting ${staleDays}+ days:\n` + staleNew.slice(0, 15).map((l) =>
+      `• ${l.name || l.organization || "Lead"} (${l.stage.replace("_", " ")}) — last update ${fmtDay(l.updated_at)}${l.phone ? ` · ${l.phone}` : ""}`).join("\n"));
+    await db.from("leads").update({ stale_alerted_at: new Date(Date.now()).toISOString() }).in("id", staleNew.map((l) => l.id));
+    await db.from("alerts").insert({ kind: "info", title: `${staleNew.length} ${staleNew.length === 1 ? "lead is" : "leads are"} waiting for a follow-up`, body: staleNew.slice(0, 5).map((l) => l.name || l.organization || "Lead").join(", "), link: "/leads" });
+  }
+  out.stale = staleNew.length;
+
+  // 2. next steps due today
+  const { data: due } = await db.from("leads").select("id, name, organization, next_step, next_step_at, phone")
+    .lte("next_step_at", istEndOfToday()).eq("next_step_alerted", false).not("next_step", "is", null).limit(50);
+  if (due?.length) {
+    sections.push("✅ Next steps due today:\n" + due.map((l) => `• ${l.name || l.organization || "Lead"}: ${l.next_step}${l.phone ? ` · ${l.phone}` : ""}`).join("\n"));
+    await db.from("leads").update({ next_step_alerted: true }).in("id", due.map((l) => l.id));
+    await db.from("alerts").insert({ kind: "info", title: `${due.length} next ${due.length === 1 ? "step" : "steps"} due today`, body: due.slice(0, 5).map((l) => `${l.name || l.organization}: ${l.next_step}`).join("\n"), link: "/leads" });
+  }
+  out.next_steps = due?.length ?? 0;
+
+  // 3. good tenders closing within 3 days
+  const { data: closing } = await db.from("opportunities").select("id, title, deadline, match_score, url")
+    .in("status", ["new", "contacted"]).gte("match_score", 50).eq("deadline_alerted", false)
+    .gte("deadline", new Date(now).toISOString()).lte("deadline", new Date(now + 3 * 86400000).toISOString()).order("deadline").limit(30);
+  if (closing?.length) {
+    sections.push("📅 Opportunities closing within 3 days:\n" + closing.map((o) => `• ${o.title.slice(0, 90)} — closes ${fmtDay(o.deadline)} (${o.match_score}% match)\n  ${o.url}`).join("\n"));
+    await db.from("opportunities").update({ deadline_alerted: true }).in("id", closing.map((o) => o.id));
+    await db.from("alerts").insert({ kind: "info", title: `${closing.length} matching ${closing.length === 1 ? "opportunity closes" : "opportunities close"} within 3 days`, body: closing.slice(0, 3).map((o) => o.title.slice(0, 80)).join("\n"), link: "/opportunities" });
+  }
+  out.closing = closing?.length ?? 0;
+
+  if (sections.length && to.length && BREVO_API_KEY) {
+    try {
+      await brevo(to, `PlinkMind daily: ${[out.next_steps && `${out.next_steps} next steps`, out.stale && `${out.stale} leads waiting`, out.closing && `${out.closing} closing soon`].filter(Boolean).join(", ")}`,
+        `Good morning! Here is today's sales to-do list.\n\n${sections.join("\n\n")}${SITE_URL ? `\n\nOpen the app: ${SITE_URL}` : ""}`, s);
+    } catch (e) { console.error("daily email", e); }
+  }
+
+  // 4. refresh AI lead temperature (hot / warm / cold)
+  try {
+    const url = `${Deno.env.get("SUPABASE_URL")}/functions/v1/autopilot`;
+    const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-cron-secret": CRON_SECRET }, body: JSON.stringify({ action: "score_leads" }) });
+    out.scored = (await r.json().catch(() => ({})))?.scored ?? 0;
+  } catch { out.scored = 0; }
+  return out;
+}
+
+// ───────────── Weekly report + backup (cron, Monday 9:00 am) ─────────────
+// base64 in chunks (a big file at once would overflow the stack)
+function toBase64(bytes: Uint8Array) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+const csvCell = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+
+async function weekly(force = false) {
+  const s = await getSettings();
+  if (s.weekly_report === false && !force) return { off: true };
+  const to = alertList(s);
+  if (!to.length) return { error: "Add alert emails in Bot knowledge first." };
+  const since = new Date(Date.now() - 7 * 86400000).toISOString();
+  const count = async (table: string, f: (q: any) => any) => {
+    const { count } = await f(db.from(table).select("id", { count: "exact", head: true }));
+    return count ?? 0;
+  };
+  const found = await count("opportunities", (q) => q.gte("created_at", since).neq("status", "deleted"));
+  const botEmails = await count("email_log", (q) => q.eq("kind", "autopilot").gte("created_at", since));
+  const opened = await count("email_log", (q) => q.eq("kind", "autopilot").gte("created_at", since).not("opened_at", "is", null));
+  const youEmails = await count("email_log", (q) => q.eq("kind", "opportunity").gte("created_at", since));
+  const replies = await count("messages", (q) => q.eq("role", "visitor").gte("created_at", since));
+  const newLeads = await count("leads", (q) => q.gte("created_at", since));
+  const calls = await count("calls", (q) => q.gte("created_at", since));
+  const { data: wonRows } = await db.from("leads").select("deal_value").eq("stage", "won").gte("updated_at", since);
+  const wonValue = (wonRows ?? []).reduce((a, l) => a + Number(l.deal_value || 0), 0);
+  const { data: hot } = await db.from("leads").select("name, organization, next_step, phone").eq("temperature", "hot").not("stage", "in", "(won,lost)").limit(8);
+  const { data: board } = await db.rpc("source_scoreboard", { since: new Date(Date.now() - 30 * 86400000).toISOString() });
+
+  const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+  const text = [
+    `PlinkMind weekly sales report — week ending ${fmtDay(new Date(Date.now()).toISOString())}`,
+    "",
+    `🔎 Opportunities found: ${found}`,
+    `🤖 Bot emails sent: ${botEmails}${botEmails ? ` (opened: ${opened}, ${Math.round((opened / botEmails) * 100)}%)` : ""}`,
+    `✉️ Emails you sent: ${youEmails}`,
+    `💬 Client messages / replies: ${replies}`,
+    `🎯 New leads: ${newLeads}`,
+    `📞 Calls booked: ${calls}`,
+    `🏆 Won: ${wonRows?.length ?? 0}${wonValue ? ` (${inr(wonValue)})` : ""}`,
+    "",
+    hot?.length ? `🔥 Hot leads to call this week:\n${hot.map((l) => `• ${l.name || l.organization || "Lead"}${l.phone ? ` · ${l.phone}` : ""}${l.next_step ? ` — ${l.next_step}` : ""}`).join("\n")}` : "🔥 No hot leads right now.",
+    "",
+    board?.length ? `📊 Best sources (last 30 days):\n${(board as any[]).slice(0, 6).map((b) => `• ${b.source}: ${b.found} found, ${b.leads} leads, ${b.won} won`).join("\n")}` : "",
+    "",
+    "A backup of all your leads is attached (open it in Excel or Google Sheets).",
+    SITE_URL ? `Open the app: ${SITE_URL}/insights` : "",
+  ].filter((x) => x !== null).join("\n");
+
+  // backup: every lead as a CSV file
+  const cols = ["name", "phone", "email", "organization", "city", "interest", "stage", "temperature", "deal_value", "score", "source", "next_step", "requirement", "notes", "created_at", "updated_at"];
+  const { data: all } = await db.from("leads").select(cols.join(", ")).order("created_at", { ascending: false }).limit(5000);
+  const csv = [cols.join(","), ...((all ?? []) as any[]).map((l) => cols.map((c) => csvCell(l[c])).join(","))].join("\n");
+  const attachment = [{ name: `plinkmind-leads-${new Date(Date.now()).toISOString().slice(0, 10)}.csv`, content: toBase64(new TextEncoder().encode(csv)) }];
+
+  await brevo(to, `📊 PlinkMind weekly report: ${newLeads} new leads, ${calls} calls booked`, text, s, attachment);
+  await db.from("alerts").insert({ kind: "info", title: "Weekly report emailed", body: `${newLeads} new leads, ${calls} calls, ${wonRows?.length ?? 0} won this week.`, link: "/insights" });
+  return { ok: true, sent_to: to, leads_in_backup: all?.length ?? 0 };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
     const body = await req.json().catch(() => ({}));
     const isCron = !!CRON_SECRET && req.headers.get("x-cron-secret") === CRON_SECRET;
+
+    if (body?.action === "daily" || body?.action === "weekly") {
+      if (!isCron && !(await userEmail(req))) return json({ error: "not allowed" }, 401);
+      return json(body.action === "daily" ? await daily() : await weekly(!isCron));
+    }
 
     if (body?.action === "reminders") {
       if (!isCron && !(await userEmail(req))) return json({ error: "not allowed" }, 401);

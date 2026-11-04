@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
   Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound, Bot, MessageSquare, Trash, Target,
+  CalendarClock, FileText, Eye, BrainCircuit, Bookmark,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { supabase, timeAgo } from '../lib/supabase';
@@ -49,6 +50,19 @@ function CopyBtn({ text, label }) {
 
 const scoreCls = (s) => (s >= 70 ? 'hot' : s >= 50 ? 'warm' : '');
 
+// "closes in 3 days" (red when 3 days or less)
+function Deadline({ iso }) {
+  if (!iso) return null;
+  const days = Math.ceil((new Date(iso).getTime() - Date.now()) / 86400000);
+  const date = new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  if (days < 0) return <span className="tag muted-tag"><CalendarClock size={12} className="inline-icon" /> Closed {date}</span>;
+  return (
+    <span className={`tag ${days <= 3 ? 'danger-tag' : 'warn-tag'}`} title="Last date to apply">
+      <CalendarClock size={12} className="inline-icon" /> {days === 0 ? 'Closes today' : `Closes in ${days} day${days === 1 ? '' : 's'}`} · {date}
+    </span>
+  );
+}
+
 // invoke an edge function and turn errors into readable text
 async function invoke(name, body) {
   const { data, error } = await supabase.functions.invoke(name, { body });
@@ -73,6 +87,9 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         {offering && <span className="tag">{offering.name}</span>}
         <span className="small muted">{o.source_name} · {timeAgo(o.published_at || o.created_at)}</span>
         {o.budget && <span className="tag muted-tag">{o.budget}</span>}
+        <Deadline iso={o.deadline} />
+        {o.doc_read && <span className="tag muted-tag" title="The tender document (PDF) was read for details"><FileText size={12} className="inline-icon" /> Document read</span>}
+        {o.opened_at && <span className="tag on-tag" title={`Opened ${timeAgo(o.opened_at)}`}><Eye size={12} className="inline-icon" /> Email opened</span>}
       </div>
       {badge && (
         <div className={`bot-badge ${badge.cls}`}>
@@ -85,6 +102,11 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         <div className="bot-badge waste"><Trash size={13} /> Waste: {o.waste_reason || 'not a fit'}</div>
       )}
       <a className="opp-title" href={o.url} target="_blank" rel="noreferrer">{o.title}</a>
+      {o.ai_fit && (
+        <div className={`ai-line ${o.ai_fit}`}>
+          <BrainCircuit size={13} /> AI: {o.ai_fit === 'yes' ? 'good fit' : o.ai_fit === 'maybe' ? 'maybe' : 'not a fit'}{o.ai_reason ? ` — ${o.ai_reason}` : ''}
+        </div>
+      )}
       {o.summary && <p className="clamp opp-summary">{o.summary}</p>}
       <div className="opp-meta">
         {o.matched?.length > 0 && <span className="small muted">Matched: {o.matched.slice(0, 5).join(', ')}</span>}
@@ -122,6 +144,28 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+// ───────────── "Save to PlinkMind" browser button ─────────────
+function SaveButtonCard() {
+  const ref = useRef(null);
+  const origin = window.location.origin;
+  const code = `javascript:(()=>{const s=String(getSelection()).slice(0,3000);window.open('${origin}/save?u='+encodeURIComponent(location.href)+'&t='+encodeURIComponent(document.title)+'&s='+encodeURIComponent(s),'pmsave','width=540,height=780')})()`;
+  // set the link by hand: React doesn't allow "javascript:" links in JSX
+  useEffect(() => { ref.current?.setAttribute('href', code); }, [code]);
+  return (
+    <div className="card save-card">
+      <h2 className="card-title"><Bookmark size={16} className="inline-icon" /> "Save to PlinkMind" button — for LinkedIn, Facebook, Instagram and any site</h2>
+      <ol className="small save-steps">
+        <li>Show your browser's bookmarks bar (Chrome: <b>Ctrl + Shift + B</b>).</li>
+        <li>Drag this button onto the bookmarks bar: <a ref={ref} className="btn sm primary bookmarklet" onClick={(e) => e.preventDefault()} title="Drag me to your bookmarks bar"><Bookmark size={14} /> Save to PlinkMind</a></li>
+        <li>While scrolling, when you see a post like "looking for a VR vendor", <b>select its text</b> and click the bookmark. A small window saves it, shows the match % and writes your reply.</li>
+      </ol>
+      <p className="small muted" style={{ marginBottom: 0 }}>
+        You do the scrolling, so your accounts stay safe. On a phone: copy the post, then open <a className="link" href="/save" target="_blank" rel="noreferrer">{origin}/save</a> and paste it.
+      </p>
     </div>
   );
 }
@@ -397,6 +441,8 @@ function Sources({ offerings }) {
   return (
     <>
       {error && !editing && <div className="error">{error}</div>}
+
+      <SaveButtonCard />
 
       <div className="card add-any">
         <h2 className="card-title"><Globe size={16} className="inline-icon" /> Add any platform</h2>

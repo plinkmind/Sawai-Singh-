@@ -266,6 +266,7 @@ export function replyPrompt(ctx: Ctx, newReply: string): ChatMsg[] {
     "- Only use facts from OUR OFFERINGS and FAQS. Never invent prices, discounts, delivery dates, client names or promises.",
     "- If they ask something you can't answer from those facts (exact price, legal terms, custom specs), say our team will confirm on the call or by email, and set intent to \"human\" if they need an answer before a call.",
     "- Keep the reply under 120 words, plain text, no markdown, no links. End with the signature lines: Regards, then your name.",
+    "- Reply in the same language the client used: English, Hindi (Devanagari) or Hinglish (Hindi in English letters).",
     "- If they clearly picked one of the free times, set intent \"book\" and slot to its number (1-3), and confirm that time.",
     "- If they suggest their own time, set intent \"interested\" and put it in requested_time.",
     "- If they say no / not interested / already done, set intent \"not_interested\" and thank them briefly.",

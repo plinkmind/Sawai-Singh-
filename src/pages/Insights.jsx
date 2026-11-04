@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Lightbulb, FlaskConical, ClipboardCheck, Check } from 'lucide-react';
+import { Lightbulb, FlaskConical, ClipboardCheck, Check, Trophy, Send } from 'lucide-react';
 import { supabase, inr } from '../lib/supabase';
 import { AB_TEST_ON, headlineVariants } from '../marketing/schoolsContent';
 
@@ -19,6 +19,76 @@ const REF_LABEL = {
   direct: 'Direct / website / search',
 };
 const refLabel = (r) => REF_LABEL[r] ?? r;
+
+// Which sources bring leads that close + why deals were won or lost
+function SalesScoreboard({ days }) {
+  const [rows, setRows] = useState(null);
+  const [closed, setClosed] = useState([]);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    const since = new Date(Date.now() - days * 86400000).toISOString();
+    supabase.rpc('source_scoreboard', { since }).then(({ data, error }) => {
+      if (error) setErr(error.message.includes('source_scoreboard') ? 'Run supabase/migrations/013_advanced.sql in Supabase first.' : error.message);
+      else setRows(data ?? []);
+    });
+    supabase.from('leads').select('id, name, organization, stage, close_reason, deal_value, updated_at').in('stage', ['won', 'lost'])
+      .gte('updated_at', since).order('updated_at', { ascending: false }).limit(30).then(({ data }) => setClosed(data ?? []));
+  }, [days]);
+  if (err) return <div className="card"><h2 className="card-title">Source scoreboard</h2><p className="small muted">{err}</p></div>;
+  return (
+    <>
+      <div className="card">
+        <h2 className="card-title"><Trophy size={16} className="inline-icon" /> Source scoreboard</h2>
+        <p className="small muted" style={{ marginTop: -6 }}>Which platforms bring opportunities that turn into leads and sales. Drop the ones that bring nothing.</p>
+        {!rows ? <p className="small muted">Loading…</p> : rows.length === 0 ? <p className="small muted">No opportunities in this period yet.</p> : (
+          <div className="table-scroll">
+            <table className="otable">
+              <thead><tr><th>Source</th><th>Found</th><th>Contacted</th><th>Leads</th><th>Won</th><th>Lead rate</th></tr></thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.source}>
+                    <td><b>{r.source}</b></td><td>{n(r.found)}</td><td>{n(r.contacted)}</td><td>{n(r.leads)}</td>
+                    <td>{n(r.won)}{n(r.won_value) ? ` · ${inr(r.won_value)}` : ''}</td><td>{pct(n(r.leads), n(r.found))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      <div className="card">
+        <h2 className="card-title">Why deals were won or lost</h2>
+        {closed.length === 0 ? <p className="small muted">No deals closed in this period. When you move a lead to Won or Lost, write the reason — it shows here.</p> : (
+          <ul className="hints">
+            {closed.map((l) => (
+              <li key={l.id}>
+                <span className={`tag ${l.stage === 'won' ? 'on-tag' : 'danger-tag'}`}>{l.stage === 'won' ? 'Won' : 'Lost'}</span>{' '}
+                <b>{l.name || l.organization || 'Lead'}</b>{n(l.deal_value) ? ` · ${inr(l.deal_value)}` : ''}: {l.close_reason || <span className="muted">no reason written</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </>
+  );
+}
+
+function ReportButton() {
+  const [msg, setMsg] = useState('');
+  const send = async () => {
+    setMsg('Sending…');
+    const { data, error } = await supabase.functions.invoke('notify', { body: { action: 'weekly' } });
+    let m = data?.error;
+    if (error) { try { m = (await error.context?.json?.())?.error || error.message; } catch { m = error.message; } }
+    setMsg(m ? `Not sent: ${m}` : `Report sent to ${data?.sent_to?.join(', ')} with a backup of ${data?.leads_in_backup} leads.`);
+  };
+  return (
+    <div className="row">
+      {msg && <span className="small muted">{msg}</span>}
+      <button className="btn ghost" onClick={send} disabled={msg === 'Sending…'}><Send size={15} /> Email weekly report now</button>
+    </div>
+  );
+}
 
 const pct = (a, b) => (b ? `${((a / b) * 100).toFixed(a / b < 0.1 && a ? 1 : 0)}%` : '–');
 const n = (v) => Number(v) || 0;
@@ -206,10 +276,15 @@ export default function Insights() {
           <h1>Insights</h1>
           <p className="muted">How visitors become leads, demos and sales — and what to improve next.</p>
         </div>
-        <select value={days} onChange={(e) => setDays(Number(e.target.value))} style={{ width: 'auto' }}>
-          {RANGES.map((r) => <option key={r.days} value={r.days}>{r.label}</option>)}
-        </select>
+        <div className="row" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <ReportButton />
+          <select value={days} onChange={(e) => setDays(Number(e.target.value))} style={{ width: 'auto' }}>
+            {RANGES.map((r) => <option key={r.days} value={r.days}>{r.label}</option>)}
+          </select>
+        </div>
       </div>
+
+      <SalesScoreboard days={days} />
 
       {error && <div className="error">{error}</div>}
       {!data && !error && <p className="muted">Loading…</p>}

@@ -18,6 +18,15 @@ export async function invokeFn(name, body) {
 const KEYS = [
   'autopilot_on', 'autopilot_min_score', 'autopilot_daily_limit', 'followup_days', 'max_followups',
   'autopilot_test_email', 'bot_signature', 'ai_base_url', 'ai_model', 'reply_domain',
+  'ai_match', 'meeting_link_base', 'weekly_report', 'stale_days',
+];
+
+const smartFields = [
+  { key: 'ai_match', label: 'AI double-checks every new match (removes job posts, news and other non-buyers)', type: 'checkbox' },
+  { key: 'weekly_report', label: 'Email me a weekly report every Monday, with a backup of all leads', type: 'checkbox' },
+  { key: 'meeting_link_base', label: 'Video call link for booked calls', placeholder: 'https://meet.jit.si/',
+    help: 'Free Jitsi link (no account). Leave empty for phone calls only. Clients also get a calendar invite.' },
+  { key: 'stale_days', label: 'Remind me when a lead has had no activity for (days)', type: 'number' },
 ];
 
 const mainFields = [
@@ -91,6 +100,12 @@ export default function AutopilotSettings() {
     try { setAiTest(await invokeFn('autopilot', { action: 'test_ai' })); } catch (err) { setAiTest({ error: err.message }); } finally { setBusy(''); }
   };
 
+  const connectTracking = async () => {
+    if (!(await save())) return;
+    setBusy('tracking');
+    try { await invokeFn('autopilot', { action: 'connect_tracking' }); setMsg('Open tracking is on ✓'); load(); } catch (err) { setMsg(err.message); } finally { setBusy(''); }
+  };
+
   const connect = async () => {
     if (!(await save())) return;
     setBusy('connect');
@@ -160,6 +175,17 @@ export default function AutopilotSettings() {
           <div className="small">{s.inbound_connected
             ? <span className="green-text"><CheckCircle2 size={13} className="inline-icon" /> Connected — replies reach the bot by themselves</span>
             : <span className="muted">Not connected — replies come to your sender inbox; paste them in the Inbox</span>}</div>
+        </div>
+      </div>
+
+      <h3 className="ap-sub">Smart features</h3>
+      <div className="form-grid">
+        {smartFields.map((f) => <Field key={f.key} field={f} value={s[f.key]} onChange={set} />)}
+        <div className="field">
+          <span>Email open tracking</span>
+          <div className="small">{s.tracking_connected
+            ? <span className="green-text"><CheckCircle2 size={13} className="inline-icon" /> On — "Email opened" shows on opportunities</span>
+            : <button type="button" className="btn sm" onClick={connectTracking} disabled={!!busy}>{busy === 'tracking' ? 'Turning on…' : 'Turn on open tracking'}</button>}</div>
         </div>
       </div>
 

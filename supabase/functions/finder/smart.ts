@@ -1,0 +1,145 @@
+// Smarter opportunities: reads tender documents (PDF), finds the deadline and budget,
+// and (when an AI model is set up) double-checks every new match: "is this really for PlinkMind?"
+// deno-lint-ignore-file no-explicit-any
+import { aiChat, parseJsonLoose, type AIConfig } from "./ai.ts";
+
+const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
+const IST = 330 * 60000;
+
+// every date written in the text, with where it was found
+function findDates(text: string): { ts: number; at: number }[] {
+  const out: { ts: number; at: number }[] = [];
+  const add = (y: number, m: number, d: number, hh: number, mm: number, at: number) => {
+    if (y < 100) y += 2000;
+    if (m < 0 || m > 11 || d < 1 || d > 31 || y < 2020 || y > 2100) return;
+    out.push({ ts: Date.UTC(y, m, d, hh, mm) - IST, at });
+  };
+  const time = (s?: string, ampm?: string) => {
+    if (!s) return [18, 0]; // no time given → end of the working day
+    let [h, mi] = s.split(":").map(Number);
+    if (ampm?.toLowerCase() === "pm" && h < 12) h += 12;
+    if (ampm?.toLowerCase() === "am" && h === 12) h = 0;
+    return [h, mi || 0];
+  };
+  const T = String.raw`(?:[\s,]*(?:at\s*)?(\d{1,2}:\d{2})(?::\d{2})?\s*(am|pm)?)?`;
+  let m: RegExpExecArray | null;
+  // 25-Nov-2026 / 25 Nov 2026 / 25-November-2026
+  const r1 = new RegExp(String.raw`\b(\d{1,2})[\s\-./]([A-Za-z]{3,9})[\s\-./,]*(\d{4})` + T, "gi");
+  while ((m = r1.exec(text))) {
+    const mon = MONTHS[m[2].slice(0, 4).toLowerCase()] ?? MONTHS[m[2].slice(0, 3).toLowerCase()];
+    if (mon === undefined) continue;
+    const [hh, mm] = time(m[4], m[5]);
+    add(+m[3], mon, +m[1], hh, mm, m.index);
+  }
+  // Nov 25, 2026
+  const r2 = new RegExp(String.raw`\b([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})` + T, "gi");
+  while ((m = r2.exec(text))) {
+    const mon = MONTHS[m[1].slice(0, 3).toLowerCase()];
+    if (mon === undefined) continue;
+    const [hh, mm] = time(m[4], m[5]);
+    add(+m[3], mon, +m[2], hh, mm, m.index);
+  }
+  // 25/11/2026 or 25-11-2026 (Indian day-first)
+  const r3 = new RegExp(String.raw`\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})` + T, "g");
+  while ((m = r3.exec(text))) {
+    const [hh, mm] = time(m[4], m[5]);
+    add(+m[3], +m[2] - 1, +m[1], hh, mm, m.index);
+  }
+  // 2026-11-25
+  const r4 = new RegExp(String.raw`\b(\d{4})-(\d{2})-(\d{2})` + T, "g");
+  while ((m = r4.exec(text))) {
+    const [hh, mm] = time(m[4], m[5]);
+    add(+m[1], +m[2] - 1, +m[3], hh, mm, m.index);
+  }
+  return out;
+}
+
+// Last date to apply: a date next to "closing / last date / due / submission end", else the earliest future date
+export function extractDeadline(text: string, now = Date.now()): string | null {
+  const t = String(text ?? "").slice(0, 20000);
+  const dates = findDates(t).filter((d) => d.ts > now - 86400000 && d.ts < now + 400 * 86400000);
+  if (!dates.length) return null;
+  const KEY = /(closing|last date|due date|deadline|submission end|bid end|end date|apply by|before|bid submission)/gi;
+  let k: RegExpExecArray | null;
+  let best: { ts: number; dist: number } | null = null;
+  while ((k = KEY.exec(t))) {
+    for (const d of dates) {
+      const dist = d.at - k.index;
+      if (dist >= 0 && dist < 120 && (!best || dist < best.dist)) best = { ts: d.ts, dist };
+    }
+  }
+  const ts = best?.ts ?? Math.min(...dates.filter((d) => d.ts > now).map((d) => d.ts));
+  return Number.isFinite(ts) ? new Date(ts).toISOString() : null;
+}
+
+// "Estimated cost: Rs. 45,00,000" → "₹45,00,000"; "₹ 2.5 crore" → "₹2.5 crore"
+export function extractBudget(text: string): string | null {
+  const m = String(text ?? "").match(
+    /(estimated (?:cost|value)|tender value|contract value|project cost|budget|value of (?:work|tender))[^\d₹]{0,25}(?:₹|rs\.?|inr)?\s?([\d,]+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr)?/i,
+  );
+  if (!m) return null;
+  const n = m[2].replace(/,$/, "");
+  if (n.replace(/[^\d]/g, "").length < 2) return null;
+  return `₹${n}${m[3] ? ` ${m[3].toLowerCase().replace(/^cr$/, "crore")}` : ""}`.slice(0, 60);
+}
+
+export function extractEmail(text: string): string | null {
+  const all = String(text ?? "").match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) ?? [];
+  return all.map((e) => e.toLowerCase()).find((e) => !/example\.|noreply|no-reply|donotreply|support@nic|helpdesk|webmaster|cppp-nic/.test(e)) ?? null;
+}
+
+// ───────────── tender documents (PDF) ─────────────
+export function pdfLinks(html: string, pageUrl: string): string[] {
+  const base = new URL(pageUrl);
+  const out: string[] = [];
+  for (const m of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = m[1].replace(/&amp;/g, "&");
+    const label = m[2].replace(/<[^>]+>/g, " ");
+    if (!/\.pdf(\?|$)/i.test(href) && !/\b(pdf|nit|tender document|rfp|notice)\b/i.test(label)) continue;
+    try {
+      const u = new URL(href, base);
+      if (u.hostname === base.hostname && /^https?:$/.test(u.protocol) && !out.includes(u.href)) out.push(u.href);
+    } catch { /* bad link */ }
+  }
+  return out.slice(0, 3);
+}
+
+export async function readPdf(url: string, ua: string): Promise<string> {
+  const res = await fetch(url, { headers: { "User-Agent": ua, Accept: "application/pdf" }, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`document answered ${res.status}`);
+  if (!/pdf|octet-stream/i.test(res.headers.get("content-type") ?? "pdf")) throw new Error("not a PDF");
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.length > 6_000_000) throw new Error("document too large");
+  const { extractText, getDocumentProxy } = await import("npm:unpdf@1.9.1");
+  const pdf = await getDocumentProxy(buf);
+  const { text } = await extractText(pdf, { mergePages: true });
+  return String(Array.isArray(text) ? text.join(" ") : text).replace(/\s+/g, " ").trim().slice(0, 8000);
+}
+
+// ───────────── AI double-check ─────────────
+export type AiVerdict = { fit: "yes" | "maybe" | "no"; reason: string; deadline: string | null; budget: string | null; email: string | null };
+
+export async function aiCheck(ai: AIConfig, item: { title: string; summary: string }, offerings: any[], company: string): Promise<AiVerdict | null> {
+  const list = offerings.slice(0, 12).map((o) => `- ${o.name}${o.category ? ` (${o.category})` : ""}: ${String(o.description ?? "").slice(0, 200)}`).join("\n");
+  const raw = await aiChat(ai, [
+    {
+      role: "system",
+      content:
+        `You screen business opportunities for ${company}, an Indian company. Its offerings:\n${list}\n\n` +
+        "Decide if the opportunity is a real chance to SELL one of these offerings (a buyer, tender, RFP, requirement or project). " +
+        'News about a competitor, a job vacancy, a finished project or an unrelated product is "no". ' +
+        'Answer ONLY JSON: {"fit":"yes|maybe|no","reason":"max 15 words","deadline":"YYYY-MM-DD or null","budget":"amount with currency or null","email":"contact email or null"}',
+    },
+    { role: "user", content: `Title: ${item.title}\nDetails: ${String(item.summary ?? "").slice(0, 2500)}` },
+  ], { json: true, maxTokens: 200, timeoutMs: 30000 });
+  const j = parseJsonLoose(raw);
+  if (!j || !["yes", "maybe", "no"].includes(j.fit)) return null;
+  const d = typeof j.deadline === "string" && /^\d{4}-\d{2}-\d{2}/.test(j.deadline) ? new Date(`${j.deadline.slice(0, 10)}T18:00:00+05:30`) : null;
+  return {
+    fit: j.fit,
+    reason: String(j.reason ?? "").slice(0, 200),
+    deadline: d && !isNaN(d.getTime()) && d.getTime() > Date.now() - 86400000 ? d.toISOString() : null,
+    budget: typeof j.budget === "string" && /\d/.test(j.budget) ? j.budget.slice(0, 60) : null,
+    email: typeof j.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(j.email) ? j.email.toLowerCase() : null,
+  };
+}

@@ -9,7 +9,7 @@
 //   • APIs — any platform's JSON API with your API key (api.ts); keys are stored server-side only
 //
 // Deploy: supabase functions deploy finder --no-verify-jwt
-//         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts)
+//         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts)
 // Secret: CRON_SECRET (same text used in 006_schedule.sql)
 //
 // Actions (POST JSON):
@@ -26,6 +26,8 @@ import { wantedSources } from "./auto.ts";
 import { extractListing, fetchHtml, importSite, pageText, probeUrl } from "./web.ts";
 import { fetchApi, type ApiConfig } from "./api.ts";
 import { parseFeed } from "./feeds.ts";
+import { aiCheck, extractBudget, extractDeadline, extractEmail, pdfLinks, readPdf } from "./smart.ts";
+import { loadAIConfig } from "./ai.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -39,6 +41,10 @@ const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const MAX_AGE_DAYS = 30;
 const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
+const PDFS_PER_RUN = 8;       // tender documents read per run
+const AI_CHECKS_PER_RUN = 15; // new matches double-checked by the AI per run
+const budgetLeft = { pdf: PDFS_PER_RUN, ai: AI_CHECKS_PER_RUN };
+const PDF_UA = "Mozilla/5.0 (compatible; PlinkMindBot/1.0; +https://plinkmind.world)";
 
 // Only the scheduler (secret header) or a signed-in team member may call this
 async function allowed(req: Request): Promise<boolean> {
@@ -111,7 +117,21 @@ async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean
     for (const it of todo.slice(0, FOLLOW_PER_SOURCE)) {
       try {
         if (host(it.url) !== host(src.url) || it.url.includes("#t-")) continue; // table rows have no page of their own
-        it.summary = `${it.summary} ${pageText(await fetchHtml(it.url))}`.slice(0, 2500);
+        const html = await fetchHtml(it.url);
+        let full = `${it.summary} ${pageText(html)}`;
+        // the tender document (PDF) usually has the real details: budget, last date, officer's email
+        for (const pdf of pdfLinks(html, it.url).slice(0, 1)) {
+          if (budgetLeft.pdf <= 0) break;
+          budgetLeft.pdf--;
+          try {
+            const doc = await readPdf(pdf, PDF_UA);
+            if (doc) { full = `${full} ${doc}`; it.doc_read = true; }
+          } catch { /* document not readable: keep the page text */ }
+        }
+        it.contact_email = it.contact_email ?? extractEmail(full);
+        it.deadline = it.deadline ?? extractDeadline(full);
+        it.budget = it.budget ?? extractBudget(full);
+        it.summary = full.slice(0, 2500);
       } catch { /* keep the listing text */ }
     }
   }
@@ -135,6 +155,49 @@ function score(items: FoundItem[], offerings: any[], hint: string | null, minSco
     })
     .filter((i) => i.offering_id && i.score >= minScore)
     .sort((a, b) => b.score - a.score);
+}
+
+// ───────────── "Save to PlinkMind": a post the team found while browsing ─────────────
+// deno-lint-ignore no-explicit-any
+async function savePost(body: any) {
+  const url = String(body.url ?? "").trim().slice(0, 1000);
+  const title = String(body.title ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const text = String(body.text ?? "").replace(/\s+/g, " ").trim().slice(0, 5000);
+  if (!/^https?:\/\//i.test(url)) return { error: "The page address is missing." };
+
+  const { data: existing } = await db.from("opportunities").select("*").eq("dedupe_key", url).maybeSingle();
+  if (existing) {
+    if (existing.status === "deleted") await db.from("opportunities").update({ status: "new" }).eq("id", existing.id);
+    return { opportunity: existing, already: true };
+  }
+  if (title.length < 3 && text.length < 10) return { error: "Select the post text first, or write what they need." };
+  const { offerings, settings } = await loadBasics();
+  const item: FoundItem = { url, title: title || text.slice(0, 120), summary: text, published_at: new Date().toISOString() };
+  const [s] = score([item], offerings, body.offering_id || null, 0, false);
+  const m = s ?? { ...item, offering_id: body.offering_id || offerings[0]?.id || null, score: 0, matched: [], contact_email: null, contact_phone: null };
+  const full = `${item.title} ${text}`;
+  const row: Record<string, unknown> = {
+    source_name: "Saved by you", url, dedupe_key: url, title: item.title, summary: text.slice(0, 1500) || null,
+    published_at: item.published_at, offering_id: body.offering_id || m.offering_id || offerings[0]?.id || null,
+    match_score: m.score, matched: m.matched ?? [], contact_email: m.contact_email, contact_phone: m.contact_phone,
+    deadline: extractDeadline(full), budget: extractBudget(full),
+  };
+  const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
+  if (ai) {
+    try {
+      const v = await aiCheck(ai, { title: item.title, summary: text }, offerings, settings?.company_name || "PlinkMind");
+      if (v) {
+        Object.assign(row, { ai_fit: v.fit, ai_reason: v.reason, ai_checked: true });
+        row.deadline = row.deadline ?? v.deadline;
+        row.budget = row.budget ?? v.budget;
+        if (v.fit === "yes") row.match_score = Math.max(Number(row.match_score), 70);
+        if (v.fit === "maybe") row.match_score = Math.max(Number(row.match_score), 50);
+      }
+    } catch { /* AI not reachable: keyword score only */ }
+  }
+  const { data, error } = await db.from("opportunities").insert(row).select().single();
+  if (error) return { error: error.message };
+  return { opportunity: data };
 }
 
 // ───────────── "Add any platform": find the best way to read an address ─────────────
@@ -222,6 +285,7 @@ async function loadBasics() {
     autoOn: s?.auto_sources ?? true,
     // when Autopilot is on, the bot decides who becomes a lead (only people who reply with interest)
     autoLeadScore: s?.autopilot_on ? 0 : s?.auto_lead_score ?? 70,
+    settings: s ?? {},
   };
 }
 
@@ -253,7 +317,11 @@ async function autoLeads(rows: any[], offerings: any[], threshold: number) {
 }
 
 async function run() {
-  const { offerings, minScore, autoOn, autoLeadScore } = await loadBasics();
+  const { offerings, minScore, autoOn, autoLeadScore, settings } = await loadBasics();
+  budgetLeft.pdf = PDFS_PER_RUN;
+  budgetLeft.ai = AI_CHECKS_PER_RUN;
+  const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
+  let aiDismissed = 0;
   const sync = await syncAutoSources(offerings, autoOn).catch((e) => ({ error: String(e?.message ?? e) }));
   const { data: allSources } = await db.from("opportunity_sources").select("*").eq("active", true);
   // API sources can be checked less often, to stay inside the API plan's limits
@@ -274,6 +342,42 @@ async function run() {
         const items = score(raw, offerings, src.offering_id, minScore, !!src.api?.trust_all);
         let saved = 0;
         if (items.length) {
+          // only items not saved before get the extra work (deadline, budget, AI check)
+          const keys = items.slice(0, 40).map((i) => dedupeKey(src, i).slice(0, 1000));
+          const { data: known } = await db.from("opportunities").select("dedupe_key").in("dedupe_key", keys);
+          const knownSet = new Set((known ?? []).map((k) => k.dedupe_key));
+          const extra = new Map<string, Record<string, unknown>>();
+          for (const i of items.slice(0, 40)) {
+            const key = dedupeKey(src, i).slice(0, 1000);
+            if (knownSet.has(key)) continue;
+            const text = `${i.title} ${i.summary ?? ""}`;
+            const e: Record<string, unknown> = {
+              deadline: i.deadline ?? extractDeadline(text),
+              budget: i.budget ?? extractBudget(text),
+              doc_read: !!i.doc_read,
+            };
+            if (ai && budgetLeft.ai > 0 && i.score >= minScore && !src.api?.trust_all) {
+              budgetLeft.ai--;
+              try {
+                const v = await aiCheck(ai, { title: i.title, summary: i.summary ?? "" }, offerings, settings?.company_name || "PlinkMind");
+                if (v) {
+                  e.ai_fit = v.fit;
+                  e.ai_reason = v.reason;
+                  e.ai_checked = true;
+                  e.deadline = e.deadline ?? v.deadline;
+                  e.budget = e.budget ?? v.budget;
+                  if (!i.contact_email && v.email && text.toLowerCase().includes(v.email)) e.contact_email = v.email;
+                  if (v.fit === "no") { e.status = "dismissed"; aiDismissed++; }
+                  if (v.fit === "maybe") e.match_score = Math.min(i.score, 60);
+                  if (v.fit === "yes") e.match_score = Math.min(100, i.score + 10);
+                }
+              } catch (err) {
+                console.error("AI check failed", (err as Error).message);
+                budgetLeft.ai = 0; // AI not reachable: skip the rest of this run
+              }
+            }
+            extra.set(key, e);
+          }
           const rows = items.slice(0, 40).map((i) => ({
             source_id: src.id,
             source_name: src.name,
@@ -288,14 +392,23 @@ async function run() {
             contact_email: i.contact_email,
             contact_phone: i.contact_phone,
             budget: i.budget ?? null,
+            // every row needs the same fields, or the database fills missing ones with empty values
+            status: "new",
+            deadline: i.deadline ?? null,
+            doc_read: !!i.doc_read,
+            ai_fit: null,
+            ai_reason: null,
+            ai_checked: false,
+            ...(extra.get(dedupeKey(src, i).slice(0, 1000)) ?? {}),
           }));
           // the same item is never saved twice (even from two sources)
           const { data, error } = await db.from("opportunities")
             .upsert(rows, { onConflict: "dedupe_key", ignoreDuplicates: true })
-            .select("id, title, url, source_name, offering_id, match_score, contact_email, contact_phone, lead_id");
+            .select("id, title, url, source_name, offering_id, match_score, contact_email, contact_phone, lead_id, status");
           if (error) throw error;
-          saved = data?.length ?? 0;
-          leadsMade += await autoLeads(data ?? [], offerings, autoLeadScore);
+          const fresh = (data ?? []).filter((r) => r.status !== "dismissed");
+          saved = fresh.length;
+          leadsMade += await autoLeads(fresh, offerings, autoLeadScore);
         }
         // remember every item looked at on web pages, so their pages aren't read again next time
         if (src.kind === "webpage" && raw.length) {
@@ -315,12 +428,12 @@ async function run() {
   if (added > 0) {
     await db.from("alerts").insert({
       kind: "info",
-      title: `${added} new ${added === 1 ? "opportunity" : "opportunities"} found${leadsMade ? `, ${leadsMade} added to Leads` : ""}`,
+      title: `${added} new ${added === 1 ? "opportunity" : "opportunities"} found${leadsMade ? `, ${leadsMade} added to Leads` : ""}${aiDismissed ? ` (AI removed ${aiDismissed} that didn't fit)` : ""}`,
       body: "Open Opportunities to review and contact them.",
       link: "/opportunities",
     });
   }
-  return { added, leads: leadsMade, report, sync };
+  return { added, leads: leadsMade, ai_dismissed: aiDismissed, ai_used: !!ai, report, sync };
 }
 
 Deno.serve(async (req) => {
@@ -358,6 +471,11 @@ Deno.serve(async (req) => {
         preview: scored.slice(0, 10).map((i) => ({ title: i.title, url: i.url, score: i.score, matched: i.matched })),
         unmatched: items.length && !scored.length ? items.slice(0, 5).map((i) => i.title) : [],
       });
+    }
+
+    // "Save to PlinkMind" button: a post you found yourself (LinkedIn, Facebook, any site)
+    if (body?.action === "save_post") {
+      return json(await savePost(body));
     }
 
     // "Add any platform": paste any address, the finder works out how to read it

@@ -7,7 +7,7 @@
 //   reads the reply → answers (AI model or simple rules) → offers call times → books the call
 //   → interested = Leads (+ alert with contact details), no = Waste (+ never emailed again)
 //
-// Deploy: supabase functions deploy autopilot --no-verify-jwt   (files: index.ts, brain.ts, ai.ts)
+// Deploy: supabase functions deploy autopilot --no-verify-jwt   (files: index.ts, brain.ts, ai.ts, extras.ts)
 // Secrets: BREVO_API_KEY, CRON_SECRET, SITE_URL (same as the other functions)
 //
 // Actions (POST JSON):
@@ -20,6 +20,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { aiChat, loadAIConfig, parseJsonLoose, type AIConfig } from "./ai.ts";
+import { aiProposal, aiTemperature, b64, makeIcs, meetingLink, ruleTemperature, templateProposal } from "./extras.ts";
 import {
   cleanOpening, type Ctx, decide, type Decision, firstEmail, followupEmail, newPartOfReply, openingPrompt, replyPrompt, ruleReply, type Slot,
 } from "./brain.ts";
@@ -117,7 +118,9 @@ function configProblem(s: any): string | null {
   return null;
 }
 
-async function brevoSend(s: any, o: { to: string; subject: string; text: string; replyTo: string; inReplyTo?: string | null }) {
+type Attachment = { name: string; content: string }; // content = base64
+
+async function brevoSend(s: any, o: { to: string; subject: string; text: string; replyTo: string; inReplyTo?: string | null; attachments?: Attachment[] }) {
   const testTo = String(s.autopilot_test_email ?? "").trim().toLowerCase();
   const testMode = EMAIL_RE.test(testTo);
   const to = testMode ? testTo : o.to;
@@ -128,6 +131,7 @@ async function brevoSend(s: any, o: { to: string; subject: string; text: string;
     replyTo: { email: o.replyTo },
     subject,
     textContent: o.text,
+    ...(o.attachments?.length ? { attachment: o.attachments } : {}),
   };
   if (o.inReplyTo) payload.headers = { "In-Reply-To": o.inReplyTo, References: o.inReplyTo };
   const post = (p: any) =>
@@ -146,7 +150,7 @@ async function brevoSend(s: any, o: { to: string; subject: string; text: string;
   return { id: String(data?.messageId ?? ""), testMode };
 }
 
-async function emailTeam(s: any, subject: string, text: string) {
+async function emailTeam(s: any, subject: string, text: string, attachments?: Attachment[]) {
   const to = String(s.alert_emails ?? "").split(/[,;\s]+/).map((e) => e.trim()).filter((e) => EMAIL_RE.test(e));
   if (!BREVO_API_KEY || !to.length || !EMAIL_RE.test(String(s.sender_email ?? ""))) return;
   try {
@@ -158,6 +162,7 @@ async function emailTeam(s: any, subject: string, text: string) {
         to: to.map((email) => ({ email })),
         subject: subject.slice(0, 200),
         textContent: text,
+        ...(attachments?.length ? { attachment: attachments } : {}),
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -167,14 +172,14 @@ async function emailTeam(s: any, subject: string, text: string) {
   }
 }
 
-async function alert(s: any, kind: string, title: string, body: string, link: string, email = false) {
+async function alert(s: any, kind: string, title: string, body: string, link: string, email = false, attachments?: Attachment[]) {
   await db.from("alerts").insert({ kind, title: title.slice(0, 200), body, link });
-  if (email) await emailTeam(s, title, `${title}\n\n${body}${SITE_URL ? `\n\nOpen: ${SITE_URL}${link}` : ""}`);
+  if (email) await emailTeam(s, title, `${title}\n\n${body}${SITE_URL ? `\n\nOpen: ${SITE_URL}${link}` : ""}`, attachments);
 }
 
 async function addMessage(convId: string, role: string, content: string, meta: any = null) {
   await db.from("messages").insert({ conversation_id: convId, role, content, meta });
-  await db.from("conversations").update({ last_message_at: new Date().toISOString(), ...(role === "visitor" ? { unread: true } : {}) }).eq("id", convId);
+  await db.from("conversations").update({ last_message_at: new Date(Date.now()).toISOString(), ...(role === "visitor" ? { unread: true } : {}) }).eq("id", convId);
 }
 
 function ctxFor(s: any, k: any, opp: any, slots: Slot[], history: any[], phoneKnown: boolean, token: string): Ctx {
@@ -252,7 +257,7 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
       await addMessage(conv.id, "bot", mail.text, { email: true, subject: mail.subject, test: sent.testMode || undefined });
       await db.from("conversations").update({ last_email_id: sent.id || null, unread: false }).eq("id", conv.id);
       await db.from("email_log").insert({ to_email: email, subject: mail.subject, kind: "autopilot", opportunity_id: opp.id, sent_by: "autopilot", provider_id: sent.id });
-      const now = new Date().toISOString();
+      const now = new Date(Date.now()).toISOString();
       await db.from("opportunities").update({ status: "contacted", bot_stage: "emailed", conversation_id: conv.id, sent_at: now, bot_last_at: now, followups: 0 }).eq("id", opp.id);
       out.emailed++;
       perRun--;
@@ -289,7 +294,7 @@ async function followUps(s: any, k: any, budget: { left: number }, out: any) {
     }
     if (!workingHours() || budget.left <= 0) continue;
 
-    const { data: claimed } = await db.from("opportunities").update({ followups: (opp.followups ?? 0) + 1, bot_last_at: new Date().toISOString() })
+    const { data: claimed } = await db.from("opportunities").update({ followups: (opp.followups ?? 0) + 1, bot_last_at: new Date(Date.now()).toISOString() })
       .eq("id", opp.id).eq("followups", opp.followups ?? 0).eq("bot_stage", "emailed").select("id");
     if (!claimed?.length) continue;
 
@@ -449,15 +454,15 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
     await db.from("conversations").update({ status: "closed", outcome: "waste" }).eq("id", conv.id);
     if (conv.lead_id) await db.from("leads").update({ stage: "lost" }).eq("id", conv.lead_id).neq("stage", "won");
   };
-  const send = async (reply: string) => {
+  const send = async (reply: string, attachments?: Attachment[]) => {
     if (!reply) return;
     const subject = reSubject(raw.subject || conv.email_subject || "Your requirement");
-    const sent = await brevoSend(s, { to: who, subject, text: reply, replyTo: replyAddress(s, conv.email_token), inReplyTo: raw.messageId ?? conv.last_email_id });
+    const sent = await brevoSend(s, { to: who, subject, text: reply, replyTo: replyAddress(s, conv.email_token), inReplyTo: raw.messageId ?? conv.last_email_id, attachments });
     await addMessage(conv.id, "bot", reply, { email: true, subject, by: d.by });
     await db.from("conversations").update({ unread: d.intent === "human" }).eq("id", conv.id);
     await db.from("email_log").insert({ to_email: who, subject, kind: "autopilot", opportunity_id: opp?.id ?? null, sent_by: "autopilot", provider_id: sent.id });
   };
-  const setOpp = (patch: any) => (opp ? db.from("opportunities").update({ bot_last_at: new Date().toISOString(), ...patch }).eq("id", opp.id) : Promise.resolve());
+  const setOpp = (patch: any) => (opp ? db.from("opportunities").update({ bot_last_at: new Date(Date.now()).toISOString(), ...patch }).eq("id", opp.id) : Promise.resolve());
 
   switch (d.intent) {
     case "auto_reply":
@@ -485,17 +490,29 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
       }
       const { lead } = await saveLead(conv, opp, d, "demo_booked", k);
       const off = k.offerings.find((o: any) => o.id === opp?.offering_id);
+      const topic = [off?.name, opp?.title].filter(Boolean).join(" · ").slice(0, 300) || null;
+      const meet = meetingLink(s.meeting_link_base, token16());
       await db.from("calls").insert({
         lead_id: lead.id, conversation_id: conv.id, name: lead.name, phone: lead.phone, email: who, organization: lead.organization,
-        topic: [off?.name, opp?.title].filter(Boolean).join(" · ").slice(0, 300) || null,
-        scheduled_at: slot.iso, requested_time: slot.label, status: "scheduled", booked_via: "autopilot",
+        topic, scheduled_at: slot.iso, requested_time: slot.label, status: "scheduled", booked_via: "autopilot", meet_url: meet,
       });
-      await send(d.reply);
+      // calendar invite for the client and the team (opens in Google / Outlook / Apple calendar)
+      const ics = makeIcs({
+        uid: `${conv.id}-${slot.iso}`, startIso: slot.iso, minutes: 30,
+        title: `${s.company_name || "PlinkMind"} × ${lead.organization || lead.name || "call"}`,
+        description: `Call about: ${topic ?? "your requirement"}${lead.phone ? `\nPhone: ${lead.phone}` : ""}`,
+        url: meet, organizer: String(s.sender_email), attendee: who,
+      });
+      const invite = [{ name: "invite.ics", content: b64(ics) }];
+      const sig = d.reply.lastIndexOf("\nRegards");
+      const linkLine = meet ? `\nVideo call link (or we'll phone you): ${meet}\nA calendar invite is attached.\n` : "\nA calendar invite is attached.\n";
+      const reply = sig > 0 ? `${d.reply.slice(0, sig)}${linkLine}${d.reply.slice(sig)}` : `${d.reply}\n${linkLine}`;
+      await send(reply, invite);
       await setOpp({ bot_stage: "lead" });
       // deal done: the team handles it from here
       await db.from("conversations").update({ status: "human", outcome: "lead", bot_state: { slots: [] } }).eq("id", conv.id);
       await alert(s, "call_booked", `🎯 Bot booked a call: ${lead.name || lead.organization || who}`,
-        `When: ${slot.label} (India time)\n${contactCard(lead, conv, opp)}`, "/calls", true);
+        `When: ${slot.label} (India time)${meet ? `\nVideo link: ${meet}` : ""}\n${contactCard(lead, conv, opp)}`, "/calls", true, invite);
       return { intent: "book", lead_id: lead.id };
     }
   }
@@ -589,7 +606,7 @@ async function teamSend(body: any, user: string) {
   const subject = reSubject(conv.email_subject ?? "Your requirement");
   const sent = await brevoSend(s, { to: conv.contact_email, subject, text, replyTo: replyAddress(s, conv.email_token), inReplyTo: conv.last_email_id });
   await db.from("messages").insert({ conversation_id: conv.id, role: "agent", content: text, meta: { email: true, subject, by: user } });
-  await db.from("conversations").update({ status: "human", unread: false, last_message_at: new Date().toISOString() }).eq("id", conv.id);
+  await db.from("conversations").update({ status: "human", unread: false, last_message_at: new Date(Date.now()).toISOString() }).eq("id", conv.id);
   await db.from("email_log").insert({ to_email: conv.contact_email, subject, kind: "autopilot", opportunity_id: conv.opportunity_id, sent_by: user, provider_id: sent.id });
   return { ok: true, test_mode: sent.testMode };
 }
@@ -636,6 +653,94 @@ async function connectReplies() {
   return { ok: true, domain };
 }
 
+// ───────────── AI lead temperature: hot / warm / cold + next step ─────────────
+async function scoreLeads(ids: string[] | null) {
+  const s = await getSettings();
+  const ai = await loadAIConfig(db).catch(() => null);
+  let q = db.from("leads").select("*").not("stage", "in", "(won,lost)").order("updated_at", { ascending: false }).limit(ids?.length ? 50 : 25);
+  if (ids?.length) q = q.in("id", ids.slice(0, 50));
+  else q = q.or(`ai_scored_at.is.null,ai_scored_at.lt.${new Date(Date.now() - 86400000).toISOString()}`);
+  const { data: leads } = await q;
+  let scored = 0;
+  let aiUsed = 0;
+  for (const lead of leads ?? []) {
+    const { data: conv } = await db.from("conversations").select("id, last_message_at").eq("lead_id", lead.id).order("last_message_at", { ascending: false }).limit(1).maybeSingle();
+    let history = "";
+    if (conv) {
+      const { data: msgs } = await db.from("messages").select("role, content").eq("conversation_id", conv.id).order("created_at", { ascending: false }).limit(8);
+      history = (msgs ?? []).reverse().map((m: any) => `${m.role === "visitor" ? "Client" : "Us"}: ${String(m.content).slice(0, 400)}`).join("\n");
+    }
+    const last = [lead.updated_at, conv?.last_message_at].filter(Boolean).sort().at(-1) ?? null;
+    let t = null;
+    if (ai && aiUsed < 20) {
+      try { t = await aiTemperature(ai, lead, history, s.company_name || "PlinkMind"); aiUsed++; } catch { /* rules below */ }
+    }
+    t = t ?? ruleTemperature(lead, last);
+    const patch: any = { temperature: t.temperature, ai_note: t.note, ai_scored_at: new Date(Date.now()).toISOString() };
+    if (!lead.next_step && t.next_step) patch.next_step = t.next_step;
+    await db.from("leads").update(patch).eq("id", lead.id);
+    scored++;
+  }
+  return { scored, ai: aiUsed };
+}
+
+// ───────────── Proposal draft for a lead ─────────────
+async function draftProposal(leadId: string) {
+  const { data: lead } = await db.from("leads").select("*").eq("id", leadId).maybeSingle();
+  if (!lead) return { error: "Lead not found." };
+  const s = await getSettings();
+  const k = await loadKnowledge();
+  const offering = k.offerings.find((o: any) => o.id === lead.offering_id) ?? null;
+  const ai = await loadAIConfig(db).catch(() => null);
+  let draft = null;
+  if (ai) { try { draft = await aiProposal(ai, lead, offering, s, k.faqs); } catch { /* template below */ } }
+  return { draft: draft ?? templateProposal(lead, offering, s.company_name || "PlinkMind"), offering, settings: { company_name: s.company_name, website: s.website, contact_phone: s.contact_phone, contact_email: s.contact_email || s.sender_email } };
+}
+
+// ───────────── Email open / click / bounce tracking (Brevo webhook) ─────────────
+async function brevoEvent(body: any) {
+  const events = Array.isArray(body) ? body : [body];
+  let done = 0;
+  for (const ev of events.slice(0, 50)) {
+    const id = String(ev?.["message-id"] ?? ev?.messageId ?? "").trim();
+    const kind = String(ev?.event ?? "").toLowerCase();
+    if (!id) continue;
+    const ids = [id, id.replace(/^<|>$/g, ""), `<${id.replace(/^<|>$/g, "")}>`];
+    const { data: logs } = await db.from("email_log").select("id, opportunity_id, opened_at, to_email").in("provider_id", ids).limit(5);
+    for (const log of logs ?? []) {
+      const now = new Date(Date.now()).toISOString();
+      if (["opened", "unique_opened", "proxy_open", "unique_proxy_open", "click"].includes(kind)) {
+        await db.from("email_log").update(kind === "click" ? { clicked_at: now, opened_at: log.opened_at ?? now } : { opened_at: log.opened_at ?? now }).eq("id", log.id);
+        if (log.opportunity_id) await db.from("opportunities").update({ opened_at: now }).eq("id", log.opportunity_id).is("opened_at", null);
+      }
+      if (["hard_bounce", "hardbounce", "invalid_email", "blocked"].includes(kind)) {
+        await db.from("email_log").update({ bounced: true }).eq("id", log.id);
+        if (log.opportunity_id) {
+          await db.from("opportunities").update({ status: "waste", bot_stage: "waste", waste_reason: "Email address doesn't work (bounced)" })
+            .eq("id", log.opportunity_id).in("bot_stage", ["emailed", "sending"]);
+        }
+      }
+      done++;
+    }
+  }
+  return { ok: true, updated: done };
+}
+
+async function connectTracking() {
+  if (!BREVO_API_KEY) return { error: "Add the BREVO_API_KEY secret in Supabase first." };
+  if (!CRON_SECRET) return { error: "Add the CRON_SECRET secret in Supabase first." };
+  const url = `${SUPABASE_URL}/functions/v1/autopilot?action=brevo_event&key=${encodeURIComponent(CRON_SECRET)}`;
+  const res = await fetch("https://api.brevo.com/v3/webhooks", {
+    method: "POST",
+    headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ type: "transactional", events: ["opened", "click", "hardBounce", "invalid"], url, description: "PlinkMind Sales email tracking" }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok && !/already exist/i.test(String(data?.message ?? ""))) return { error: `Brevo: ${data?.message ?? res.status}` };
+  await db.from("bot_settings").update({ tracking_connected: true }).eq("id", 1);
+  return { ok: true };
+}
+
 async function userOf(req: Request): Promise<string | null> {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!token) return null;
@@ -660,9 +765,15 @@ Deno.serve(async (req) => {
       }
       return json(await work);
     }
+    // Brevo email events: opened, clicked, bounced
+    if (q.get("action") === "brevo_event") {
+      if (!CRON_SECRET || q.get("key") !== CRON_SECRET) return json({ error: "not allowed" }, 401);
+      return json(await brevoEvent(body));
+    }
 
     const isCron = !!CRON_SECRET && req.headers.get("x-cron-secret") === CRON_SECRET;
     if (body?.action === "run" && isCron) return json(await run());
+    if (body?.action === "score_leads" && isCron) return json(await scoreLeads(null));
 
     const user = await userOf(req);
     if (!user) return json({ error: "not allowed" }, 401);
@@ -685,13 +796,23 @@ Deno.serve(async (req) => {
       }
       case "save_ai_key": {
         const key = String(body.key ?? "").trim();
-        if (key) await db.from("app_secrets").upsert({ name: "ai_key", secret: key, updated_at: new Date().toISOString() });
+        if (key) await db.from("app_secrets").upsert({ name: "ai_key", secret: key, updated_at: new Date(Date.now()).toISOString() });
         else await db.from("app_secrets").delete().eq("name", "ai_key");
         await db.from("bot_settings").update({ ai_has_key: !!key }).eq("id", 1);
         return json({ ok: true, has_key: !!key });
       }
       case "test_ai":
         return json(await testAI());
+      case "score_leads":
+        return json(await scoreLeads(Array.isArray(body.lead_ids) ? body.lead_ids : null));
+      case "draft_proposal": {
+        const r = await draftProposal(String(body.lead_id ?? ""));
+        return json(r, "error" in r ? 400 : 200);
+      }
+      case "connect_tracking": {
+        const r = await connectTracking();
+        return json(r, "error" in r ? 400 : 200);
+      }
       case "connect_replies": {
         const r = await connectReplies();
         return json(r, "error" in r ? 400 : 200);

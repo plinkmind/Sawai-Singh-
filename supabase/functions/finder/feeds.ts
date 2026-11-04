@@ -10,6 +10,8 @@ export type FoundItem = {
   budget?: string | null;
   contact_email?: string | null; // when the platform gives the contact directly (e.g. IndiaMART enquiries)
   contact_phone?: string | null;
+  deadline?: string | null;      // last date to apply (from the page or its tender document)
+  doc_read?: boolean;            // its tender document (PDF) was read
 };
 
 const UA = "PlinkMind-OpportunityFinder/1.0 (+https://plinkmind.world)";
