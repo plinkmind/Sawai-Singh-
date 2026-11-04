@@ -57,13 +57,16 @@ plinkmind-sales/
     ├── migrations/012_delete_opportunities.sql # bulk delete on Opportunities
     ├── migrations/013_advanced.sql     # AI fit, deadlines, lead temperature, next steps, tracking, scoreboard
     ├── migrations/014_advanced_schedule.sql # daily to-do email + Monday report (edit placeholders)
+    ├── migrations/015_channels.sql     # Messenger, Instagram, WhatsApp, Google Calendar
     ├── functions/autopilot/            # AI sales bot (index.ts, brain.ts, ai.ts, extras.ts)
     ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts)
     ├── functions/notify/               # Brevo email + call reminders
     └── functions/chat/
         ├── index.ts                    # receives messages, saves chats & leads
         ├── bot.ts                      # PlinkMind's chatbot brain (edit freely)
-        └── ai.ts                       # optional AI model (Ollama etc.) for questions bot.ts doesn't understand
+        ├── ai.ts                       # optional AI model (Groq / Ollama…) for questions bot.ts doesn't understand
+        ├── extras.ts                   # calendar invites, meeting links, Google Calendar
+        └── channels.ts                 # Messenger, Instagram and WhatsApp (Meta webhooks + sending)
 ```
 
 ---
@@ -122,6 +125,10 @@ In the app, open **Website widget**, copy the one-line script, and paste it befo
 ## Opportunity Finder, Calls & Alerts
 
 Finds public needs and tenders that match your offerings (Google Alerts, RSS feeds, Freelancer.com), lets you email them in one click (Brevo), the chatbot books real call times, and your team gets email + in-app alerts. **Setup steps: see `SETUP-FINDER.md`.**
+
+## Messenger, Instagram, WhatsApp & Google Calendar (batch 2)
+
+The same bot answers on your Facebook Page, Instagram and WhatsApp; booked calls go to Google Calendar. **Setup: see `SETUP-CHANNELS.md`.**
 
 ## Advanced features (batch 1)
 

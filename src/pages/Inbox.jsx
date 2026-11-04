@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Bot, UserRound, Send, Hand, RotateCcw, Archive, Globe, ArrowLeft, Mail, ClipboardPaste } from 'lucide-react';
+import { Bot, UserRound, Send, Hand, RotateCcw, Archive, Globe, ArrowLeft, Mail, ClipboardPaste, MessageCircle } from 'lucide-react';
 import { invokeFn } from '../components/AutopilotSettings';
 import { supabase, timeAgo, fmtDateTime, stageLabel } from '../lib/supabase';
+
+const SOCIAL = { facebook: 'Messenger', instagram: 'Instagram', whatsapp: 'WhatsApp' };
 
 const FILTERS = [
   { key: 'open', label: 'Open' },
@@ -86,9 +88,28 @@ export default function Inbox() {
     }
   };
 
+  // Messenger / Instagram / WhatsApp: the reply goes out on their app
+  const socialSend = async () => {
+    const text = reply.trim();
+    if (!text || !active) return;
+    setBusy('social');
+    setSendErr('');
+    try {
+      await invokeFn('chat', { action: 'team_send', conversation_id: active.id, text });
+      setReply('');
+      await loadMessages(active.id);
+      loadConvs();
+    } catch (err) {
+      setSendErr(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const send = async (e) => {
     e.preventDefault();
     if (active?.channel === 'email') return emailAction('team_send');
+    if (SOCIAL[active?.channel]) return socialSend();
     const text = reply.trim();
     if (!text || !active) return;
     setReply('');
@@ -98,7 +119,7 @@ export default function Inbox() {
     loadConvs();
   };
 
-  const title = (c) => c.leads?.name || (c.channel === 'email' ? c.contact_email : `Visitor ${c.visitor_id.slice(-5)}`);
+  const title = (c) => c.leads?.name || c.display_name || (c.channel === 'email' ? c.contact_email : SOCIAL[c.channel] ? `${SOCIAL[c.channel]} ${String(c.external_id ?? '').slice(-4)}` : `Visitor ${c.visitor_id.slice(-5)}`);
   const isEmail = active?.channel === 'email';
   const lastPage = (url) => { try { return new URL(url).pathname; } catch { return url; } };
 
@@ -119,6 +140,7 @@ export default function Inbox() {
             <div className="conv-row">
               {c.unread && <span className="unread-dot" />}
               {c.channel === 'email' && <Mail size={13} className="muted" />}
+              {SOCIAL[c.channel] && <span className={`ch-dot ${c.channel}`} title={SOCIAL[c.channel]}><MessageCircle size={12} /></span>}
               <b className="ellipsis">{title(c)}</b>
               <span className="muted small" style={{ marginLeft: 'auto' }}>{timeAgo(c.last_message_at)}</span>
             </div>
@@ -140,7 +162,9 @@ export default function Inbox() {
               <div>
                 <b>{title(active)}</b>
                 <div className="small muted">
-                  {isEmail
+                  {SOCIAL[active.channel]
+                    ? <><MessageCircle size={12} className="inline-icon" /> {SOCIAL[active.channel]}{active.channel === 'whatsapp' && active.external_id ? ` · +${active.external_id}` : ''}</>
+                    : isEmail
                     ? <><Mail size={12} className="inline-icon" /> Email (Autopilot) · {active.contact_email}{active.page_url && <> · <a className="link" href={active.page_url} target="_blank" rel="noreferrer">opportunity</a></>}</>
                     : <><Globe size={12} className="inline-icon" /> {active.channel}{active.page_url ? ` · ${lastPage(active.page_url)}` : ''}</>}
                   {' '}· started {fmtDateTime(active.created_at)}
@@ -184,7 +208,7 @@ export default function Inbox() {
             )}
             {sendErr && <div className="error" style={{ margin: '0 12px' }}>{sendErr}</div>}
             <form className="composer" onSubmit={send}>
-              <textarea rows={isEmail ? 4 : 2} value={reply} placeholder={isEmail ? 'Your email, or the client\'s reply…' : active.status === 'bot' ? 'Type to reply — this pauses the bot for this chat' : 'Reply as PlinkMind team…'}
+              <textarea rows={isEmail ? 4 : 2} value={reply} placeholder={isEmail ? 'Your email, or the client\'s reply…' : SOCIAL[active.channel] ? `Reply on ${SOCIAL[active.channel]} — this pauses the bot for this chat` : active.status === 'bot' ? 'Type to reply — this pauses the bot for this chat' : 'Reply as PlinkMind team…'}
                 onChange={(e) => setReply(e.target.value)}
                 onKeyDown={(e) => { if (!isEmail && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(e); } }} />
               {isEmail ? (

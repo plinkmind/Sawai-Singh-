@@ -128,8 +128,12 @@ export default function Calls() {
   }, [upcoming]);
   const unread = alerts.filter((a) => !a.read);
 
+  // keep Google Calendar in step (does nothing when Google Calendar isn't set up)
+  const syncCalendar = (id) => supabase.functions.invoke('autopilot', { body: { action: 'calendar_sync_call', call_id: id } }).catch(() => {});
+
   const setStatus = async (c, status) => {
     await supabase.from('calls').update({ status }).eq('id', c.id);
+    if (status === 'cancelled') syncCalendar(c.id);
     if (status === 'done' && c.lead_id) {
       const { data: lead } = await supabase.from('leads').select('notes').eq('id', c.lead_id).maybeSingle();
       await supabase.from('leads').update({ notes: [lead?.notes, `Call done ${new Date().toLocaleDateString('en-IN')}`].filter(Boolean).join('\n') }).eq('id', c.lead_id);
@@ -138,6 +142,7 @@ export default function Calls() {
   };
   const reschedule = async (c, iso) => {
     await supabase.from('calls').update({ scheduled_at: iso, status: 'scheduled', reminder_sent: false }).eq('id', c.id);
+    syncCalendar(c.id);
     load();
   };
   const markAllRead = async () => {
@@ -148,8 +153,9 @@ export default function Calls() {
     e.preventDefault();
     setError('');
     const { id, ...f } = editing;
-    const { error } = await supabase.from('calls').insert({ ...f, status: 'scheduled', booked_via: 'manual' });
+    const { data: added, error } = await supabase.from('calls').insert({ ...f, status: 'scheduled', booked_via: 'manual' }).select('id').single();
     if (error) return setError(error.message);
+    if (added?.id) syncCalendar(added.id);
     setEditing(null);
     load();
   };

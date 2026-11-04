@@ -117,3 +117,101 @@ export async function aiProposal(ai: AIConfig, lead: any, offering: any, setting
   }
   return { intro: String(j.intro).slice(0, 800), scope: clean(j.scope), timeline: String(j.timeline ?? "").slice(0, 300), why_us: clean(j.why_us), by: "ai" };
 }
+
+// ───────────── Google Calendar (service account; the calendar is shared with it) ─────────────
+const b64url = (bytes: Uint8Array | string) => {
+  const u8 = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
+  let bin = "";
+  for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+
+export async function googleToken(sa: { client_email: string; private_key: string }, now = Date.now()): Promise<string> {
+  const pem = String(sa.private_key ?? "").replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  if (!pem || !sa.client_email) throw new Error("The Google key file is not complete (client_email / private_key missing).");
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const iat = Math.floor(now / 1000);
+  const unsigned = `${b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${b64url(JSON.stringify({
+    iss: sa.client_email, scope: "https://www.googleapis.com/auth/calendar.events", aud: "https://oauth2.googleapis.com/token", iat, exp: iat + 3600,
+  }))}`;
+  const sig = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(unsigned)));
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${unsigned}.${b64url(sig)}` }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || !j.access_token) throw new Error(`Google sign-in failed: ${j.error_description ?? j.error ?? res.status}`);
+  return j.access_token;
+}
+
+async function googleSetup(db: any, settings: any) {
+  const calId = String(settings?.google_calendar_id ?? "").trim();
+  if (!calId) return null;
+  const { data } = await db.from("app_secrets").select("secret").eq("name", "google_sa").maybeSingle();
+  if (!data?.secret) return null;
+  let sa;
+  try { sa = JSON.parse(data.secret); } catch { throw new Error("The saved Google key file is not valid JSON."); }
+  return { calId, token: await googleToken(sa), email: sa.client_email as string };
+}
+
+async function calendarFetch(token: string, calId: string, path: string, init: RequestInit = {}) {
+  const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events${path}`, {
+    ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(init.headers ?? {}) },
+  });
+  if (res.status === 204) return {};
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = j?.error?.message ?? res.status;
+    if (res.status === 404 || res.status === 403) throw new Error(`Google Calendar: ${msg}. Share the calendar with the service account email ("Make changes to events").`);
+    throw new Error(`Google Calendar: ${msg}`);
+  }
+  return j;
+}
+
+// adds a booked call to the team's Google Calendar (no-op when Google Calendar isn't set up)
+export async function addToGoogleCalendar(db: any, call: any, settings: any): Promise<string | null> {
+  if (!call?.scheduled_at) return null;
+  const g = await googleSetup(db, settings);
+  if (!g) return null;
+  const site = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
+  const end = new Date(new Date(call.scheduled_at).getTime() + 30 * 60000).toISOString();
+  const ev = await calendarFetch(g.token, g.calId, "", {
+    method: "POST",
+    body: JSON.stringify({
+      summary: `📞 ${call.name || call.organization || "Call"}${call.organization && call.name ? ` (${call.organization})` : ""} — PlinkMind`,
+      description: [
+        call.topic && `About: ${call.topic}`, call.phone && `Phone: ${call.phone}`, call.email && `Email: ${call.email}`,
+        call.meet_url && `Video link: ${call.meet_url}`, `Booked by: ${call.booked_via ?? "chatbot"}`, site && `Open in app: ${site}/calls`,
+      ].filter(Boolean).join("\n"),
+      location: call.meet_url ?? undefined,
+      start: { dateTime: call.scheduled_at, timeZone: "Asia/Kolkata" },
+      end: { dateTime: end, timeZone: "Asia/Kolkata" },
+      reminders: { useDefault: false, overrides: [{ method: "popup", minutes: 30 }, { method: "popup", minutes: 10 }] },
+    }),
+  });
+  if (ev?.id) await db.from("calls").update({ google_event_id: ev.id }).eq("id", call.id);
+  return ev?.id ?? null;
+}
+
+export async function removeFromGoogleCalendar(db: any, call: any, settings: any) {
+  if (!call?.google_event_id) return;
+  const g = await googleSetup(db, settings);
+  if (!g) return;
+  await calendarFetch(g.token, g.calId, `/${encodeURIComponent(call.google_event_id)}`, { method: "DELETE" }).catch(() => {});
+  await db.from("calls").update({ google_event_id: null }).eq("id", call.id);
+}
+
+// Settings → "Test Google Calendar": adds an event in 1 hour, then removes it
+export async function testGoogleCalendar(db: any, settings: any) {
+  const g = await googleSetup(db, settings);
+  if (!g) return { error: "Paste the Google key file and your calendar ID first, then Save." };
+  const start = new Date(Date.now() + 3600000).toISOString();
+  const ev = await calendarFetch(g.token, g.calId, "", {
+    method: "POST",
+    body: JSON.stringify({ summary: "PlinkMind test — can be deleted", start: { dateTime: start, timeZone: "Asia/Kolkata" }, end: { dateTime: new Date(Date.now() + 5400000).toISOString(), timeZone: "Asia/Kolkata" } }),
+  });
+  await calendarFetch(g.token, g.calId, `/${encodeURIComponent(ev.id)}`, { method: "DELETE" });
+  return { ok: true, service_account: g.email };
+}

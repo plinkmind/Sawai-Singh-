@@ -449,3 +449,16 @@ body.widget-body { background: transparent; }
 .temp.cold { background: #eff6ff; color: #2563eb; }
 .next-step { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--green); margin-top: 4px; }
 .next-step.late { color: var(--danger); }
+
+/* Channels */
+.channels { border: 1px solid #bae6fd; scroll-margin-top: 16px; }
+.ch-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin: 6px 0 4px; }
+.ch-pill { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.ch-pill .small { grid-column: 2; }
+.copy-field { display: flex; gap: 6px; }
+.copy-field input { flex: 1; min-width: 0; }
+.file-btn { width: fit-content; cursor: pointer; }
+.ch-dot { display: inline-flex; color: #fff; border-radius: 999px; padding: 2px; }
+.ch-dot.facebook { background: #0866ff; }
+.ch-dot.instagram { background: #d62976; }
+.ch-dot.whatsapp { background: #25d366; }

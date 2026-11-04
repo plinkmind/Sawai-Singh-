@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import CrudPage, { Field } from '../components/CrudPage';
 import AutopilotSettings from '../components/AutopilotSettings';
+import ChannelsSettings from '../components/ChannelsSettings';
 
 const settingsFields = [
   { key: 'company_name', label: 'Company name' },
@@ -86,6 +87,7 @@ export default function Knowledge() {
           </div>
         </div>
         <AutopilotSettings />
+        <ChannelsSettings />
         <BotSettings />
       </div>
       <CrudPage

@@ -12,11 +12,14 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { BTN, botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
 import { aiChat, loadAIConfig } from "./ai.ts";
-import { b64, makeIcs, meetingLink } from "./extras.ts";
+import { addToGoogleCalendar, b64, makeIcs, meetingLink } from "./extras.ts";
+import { type Incoming, metaPayloads, type OutReply, parseWebhook, sendMeta, sendWhatsApp, validSignature, waPayloads } from "./channels.ts";
+
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-hub-signature-256",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -231,6 +234,7 @@ async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult[
     meet_url: meet,
   }).select().single();
   if (error) { console.error(error); return null; }
+  if (booking.iso) await addToGoogleCalendar(db, call, k.settings).catch((e) => console.error("calendar", e));
 
   const who = [call.name, call.organization].filter(Boolean).join(", ") || "A website visitor";
   const when = booking.iso ? `${booking.label} (India time)` : `asked for "${booking.label}" — set the time in Calls`;
@@ -306,13 +310,214 @@ async function linkOpportunity(ref: string | null, leadId: string) {
   await db.from("conversations").update({ lead_id: leadId, outcome: "lead" }).eq("id", ec.id);
 }
 
+// ───────────── One visitor message → the bot answers (website, Messenger, Instagram, WhatsApp) ─────────────
+// deno-lint-ignore no-explicit-any
+async function processText(conv: any, text: string, extraLead: Record<string, unknown> = {}) {
+  const visitorMsg = await addMessage(conv.id, "visitor", text);
+  const lead = await getLead(conv);
+
+  if (conv.status === "bot") {
+    try {
+      const k = await loadKnowledge();
+      const result = botTurn(text, conv.bot_state ?? {}, lead, k);
+      if (result.unknown) {
+        const answer = await aiAnswer(text, conv.id, k);
+        if (answer) {
+          result.replies = [{ content: answer, options: [BTN.call, BTN.demo, BTN.all] }];
+          result.state.fails = 0;
+          result.leadPatch.requirement_append = result.leadPatch.requirement_append ?? text.slice(0, 300);
+        }
+      }
+      // A question alone shouldn't create a lead: keep it aside until the visitor shares something real.
+      const patch = { ...result.leadPatch } as Record<string, unknown>;
+      // deno-lint-ignore no-explicit-any
+      const st = result.state as any;
+      if (!lead) {
+        const onlyQuestion = Object.keys(patch).every((key) => key === "requirement_append");
+        if (onlyQuestion) {
+          if (patch.requirement_append) {
+            st.pending_requirement = [st.pending_requirement, patch.requirement_append].filter(Boolean).join("\n").slice(-1500);
+          }
+          delete patch.requirement_append;
+        } else if (st.pending_requirement) {
+          patch.requirement_append = [st.pending_requirement, patch.requirement_append].filter(Boolean).join("\n");
+          delete st.pending_requirement;
+        }
+      }
+      // details the app already gave us (e.g. WhatsApp number and name)
+      for (const [key, v] of Object.entries(extraLead)) if (v && !lead?.[key] && patch[key] === undefined) patch[key] = v;
+      const saved = await saveLead(conv, lead, patch);
+      const meet = result.booking ? await createCall(conv, saved ?? lead, result.booking, k) : null;
+      if (meet) result.replies.push({ content: `📹 Video call link (or we'll phone you): ${meet}${(saved ?? lead)?.email ? "\nWe've emailed you a calendar invite." : ""}` });
+      await db
+        .from("conversations")
+        .update({ bot_state: result.state, ...(result.handoff ? { status: "human" } : {}) })
+        .eq("id", conv.id);
+      if (result.handoff) conv.status = "human";
+      for (const r of result.replies) await addBotReply(conv.id, r);
+    } catch (e) {
+      console.error(e);
+      await db.from("conversations").update({ status: "human" }).eq("id", conv.id);
+      conv.status = "human";
+      await addMessage(conv.id, "bot", "Thanks! A member of our team will reply here shortly.");
+    }
+  } else {
+    // a human is handling this chat: still save any phone/email the visitor types
+    const c = extractContact(text);
+    const patch: Record<string, unknown> = {};
+    if (c.phone && !lead?.phone) patch.phone = c.phone;
+    if (c.email && !lead?.email) patch.email = c.email;
+    for (const [key, v] of Object.entries(extraLead)) if (v && !lead?.[key] && patch[key] === undefined) patch[key] = v;
+    await saveLead(conv, lead, patch);
+  }
+  return visitorMsg;
+}
+
+// ───────────── Facebook Messenger, Instagram and WhatsApp ─────────────
+const PREFIX: Record<string, string> = { facebook: "fb", instagram: "ig", whatsapp: "wa" };
+
+async function getSecret(name: string): Promise<string> {
+  const { data } = await db.from("app_secrets").select("secret").eq("name", name).maybeSingle();
+  return data?.secret ?? "";
+}
+
+// sends replies to the person on their app (with buttons)
+// deno-lint-ignore no-explicit-any
+async function deliver(conv: any, replies: OutReply[], settings: any) {
+  const version = String(settings?.meta_api_version || "v25.0");
+  if (conv.channel === "whatsapp") {
+    const token = await getSecret("wa_token");
+    const phoneId = String(settings?.wa_phone_number_id ?? "").trim();
+    if (!token || !phoneId) throw new Error("WhatsApp is not connected: add the access token and Phone number ID in Bot knowledge → Channels.");
+    for (const r of replies) for (const payload of waPayloads(r)) await sendWhatsApp({ version, token, phoneId, to: conv.external_id, payload });
+  } else {
+    const token = await getSecret("meta_page_token");
+    if (!token) throw new Error("Facebook/Instagram is not connected: add the Page access token in Bot knowledge → Channels.");
+    for (const r of replies) for (const message of metaPayloads(r, conv.channel)) await sendMeta({ version, token, recipient: conv.external_id, message });
+  }
+}
+
+async function handleIncoming(ev: Incoming) {
+  const { data: settings } = await db.from("bot_settings").select("*").eq("id", 1).maybeSingle();
+  if (settings?.channels_on && settings.channels_on[ev.channel] === false) return { skipped: "channel off" };
+
+  // Meta can send the same message twice: handle each one once
+  const { data: fresh } = await db.from("seen_items").upsert({ key: `mid:${ev.mid}`.slice(0, 1000) }, { onConflict: "key", ignoreDuplicates: true }).select("key");
+  if (!fresh?.length) return { skipped: "duplicate" };
+
+  const visitorId = `${PREFIX[ev.channel]}-${ev.externalId}`.slice(0, 100);
+  let conv = await findConversation(visitorId);
+  const isNew = !conv;
+  if (!conv) {
+    const { data, error } = await db.from("conversations").insert({
+      visitor_id: visitorId, channel: ev.channel, external_id: ev.externalId, display_name: ev.name ?? null, page_url: ev.channel,
+    }).select().single();
+    if (error) throw error;
+    conv = data;
+  }
+  const seen = { ...(settings?.channel_seen ?? {}), [ev.channel]: new Date().toISOString() };
+  await db.from("bot_settings").update({ channel_seen: seen }).eq("id", 1);
+
+  const { count } = await db.from("messages").select("id", { count: "exact", head: true })
+    .eq("conversation_id", conv.id).eq("role", "visitor").gte("created_at", new Date(Date.now() - 60000).toISOString());
+  if ((count ?? 0) >= MAX_MSGS_PER_MINUTE) return { skipped: "too many messages" };
+
+  const wasHuman = conv.status !== "bot";
+  const extra = { ...(ev.phone ? { phone: ev.phone } : {}), ...(ev.name ? { name: ev.name } : {}) };
+  let visitorMsg;
+  const hello = /^(hi+|hello|hey|hlo|helo|namaste|namaskar|good (morning|afternoon|evening)|hii+)\b/i.test(ev.text.trim()) && ev.text.trim().split(/\s+/).length <= 4;
+  if (isNew && hello && conv.status === "bot") {
+    // first "hi" → the greeting with the menu buttons
+    visitorMsg = await addMessage(conv.id, "visitor", ev.text);
+    await addBotReply(conv.id, greetingReply(await loadKnowledge()));
+    if (ev.phone || ev.name) await saveLead(conv, null, extra);
+  } else {
+    visitorMsg = await processText(conv, ev.text, extra);
+  }
+
+  const { data: botMsgs } = await db.from("messages").select("content, meta, role")
+    .eq("conversation_id", conv.id).eq("role", "bot").gt("created_at", visitorMsg.created_at).order("created_at");
+  const replies: OutReply[] = (botMsgs ?? []).map((m) => ({ content: m.content, options: m.meta?.options }));
+  try {
+    if (replies.length) await deliver(conv, replies, settings);
+  } catch (e) {
+    await db.from("alerts").insert({ kind: "info", title: `Could not reply on ${ev.channel}`, body: (e as Error).message, link: `/inbox?c=${conv.id}` });
+    return { error: (e as Error).message };
+  }
+  if (wasHuman) {
+    const who = ev.name || conv.display_name || ev.phone || "someone";
+    await db.from("alerts").insert({ kind: "info", title: `New ${ev.channel === "whatsapp" ? "WhatsApp" : ev.channel === "instagram" ? "Instagram" : "Messenger"} message from ${who}`, body: ev.text.slice(0, 300), link: `/inbox?c=${conv.id}` });
+  }
+  return { ok: true, replies: replies.length };
+}
+
+async function metaWebhook(req: Request, raw: string) {
+  const secret = await getSecret("meta_app_secret");
+  if (!secret) {
+    console.error("Meta webhook: add the App secret in Bot knowledge → Channels");
+    return new Response("app secret missing", { status: 403, headers: cors });
+  }
+  if (!(await validSignature(raw, req.headers.get("x-hub-signature-256"), secret))) return new Response("bad signature", { status: 403, headers: cors });
+  let body;
+  try { body = JSON.parse(raw); } catch { return new Response("bad json", { status: 400, headers: cors }); }
+  const events = parseWebhook(body).slice(0, 20);
+  const work = (async () => {
+    for (const ev of events) {
+      try { await handleIncoming(ev); } catch (e) { console.error("incoming", e); }
+    }
+  })();
+  // answer Meta at once (it expects a quick 200), keep working in the background
+  if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) EdgeRuntime.waitUntil(work);
+  else await work;
+  return new Response("EVENT_RECEIVED", { status: 200, headers: cors });
+}
+
+// a team member replies from the Inbox → sent on the person's app
+async function teamSendSocial(req: Request, body: any) {
+  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  const { data: u } = token ? await db.auth.getUser(token) : { data: null };
+  if (!u?.user) return json({ error: "not allowed" }, 401);
+  const text = String(body.text ?? "").trim().slice(0, 4000);
+  if (!text) return json({ error: "Write a message first." }, 400);
+  const { data: conv } = await db.from("conversations").select("*").eq("id", body.conversation_id).maybeSingle();
+  if (!conv || !PREFIX[conv.channel] || !conv.external_id) return json({ error: "This conversation is not from Messenger, Instagram or WhatsApp." }, 400);
+  const { data: settings } = await db.from("bot_settings").select("*").eq("id", 1).maybeSingle();
+  try {
+    await deliver(conv, [{ content: text }], settings);
+  } catch (e) {
+    return json({ error: (e as Error).message }, 400);
+  }
+  const { data: msg } = await db.from("messages").insert({ conversation_id: conv.id, role: "agent", content: text, meta: { by: u.user.email } }).select().single();
+  await db.from("conversations").update({ status: "human", unread: false, last_message_at: new Date().toISOString() }).eq("id", conv.id);
+  return json({ ok: true, message: msg });
+}
+
 // ───────────── HTTP handler ─────────────
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+
+  // Meta checks the webhook address once: answer with its challenge when the verify token matches
+  if (req.method === "GET") {
+    const q = new URL(req.url).searchParams;
+    if (q.get("hub.mode") === "subscribe") {
+      const { data: s } = await db.from("bot_settings").select("meta_verify_token").eq("id", 1).maybeSingle();
+      if (s?.meta_verify_token && q.get("hub.verify_token") === s.meta_verify_token) return new Response(q.get("hub.challenge") ?? "", { status: 200 });
+      return new Response("verify token does not match", { status: 403 });
+    }
+    return json({ error: "POST only" }, 405);
+  }
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
 
   try {
-    const body = await req.json().catch(() => ({}));
+    const raw = await req.text();
+    // deno-lint-ignore no-explicit-any
+    let body: any = {};
+    try { body = JSON.parse(raw || "{}"); } catch { body = {}; }
+
+    // messages from Messenger / Instagram / WhatsApp
+    if (["page", "instagram", "whatsapp_business_account"].includes(body?.object)) return await metaWebhook(req, raw);
+    if (body?.action === "team_send") return await teamSendSocial(req, body);
+
     const { action, visitor_id, message, page_url, since } = body ?? {};
     if (typeof visitor_id !== "string" || !/^[\w-]{8,100}$/.test(visitor_id)) {
       return json({ error: "invalid visitor_id" }, 400);
@@ -348,60 +553,7 @@ Deno.serve(async (req) => {
         .gte("created_at", new Date(Date.now() - 60000).toISOString());
       if ((count ?? 0) >= MAX_MSGS_PER_MINUTE) return json({ error: "Too many messages. Please wait a minute." }, 429);
 
-      const visitorMsg = await addMessage(conv.id, "visitor", text);
-      const lead = await getLead(conv);
-
-      if (conv.status === "bot") {
-        try {
-          const k = await loadKnowledge();
-          const result = botTurn(text, conv.bot_state ?? {}, lead, k);
-          if (result.unknown) {
-            const answer = await aiAnswer(text, conv.id, k);
-            if (answer) {
-              result.replies = [{ content: answer, options: [BTN.call, BTN.demo, BTN.all] }];
-              result.state.fails = 0;
-              result.leadPatch.requirement_append = result.leadPatch.requirement_append ?? text.slice(0, 300);
-            }
-          }
-          // A question alone shouldn't create a lead: keep it aside until the visitor shares something real.
-          const patch = { ...result.leadPatch } as Record<string, unknown>;
-          // deno-lint-ignore no-explicit-any
-          const st = result.state as any;
-          if (!lead) {
-            const onlyQuestion = Object.keys(patch).every((key) => key === "requirement_append");
-            if (onlyQuestion) {
-              if (patch.requirement_append) {
-                st.pending_requirement = [st.pending_requirement, patch.requirement_append].filter(Boolean).join("\n").slice(-1500);
-              }
-              delete patch.requirement_append;
-            } else if (st.pending_requirement) {
-              patch.requirement_append = [st.pending_requirement, patch.requirement_append].filter(Boolean).join("\n");
-              delete st.pending_requirement;
-            }
-          }
-          const saved = await saveLead(conv, lead, patch);
-          const meet = result.booking ? await createCall(conv, saved ?? lead, result.booking, k) : null;
-          if (meet) result.replies.push({ content: `📹 Video call link (or we'll phone you): ${meet}${(saved ?? lead)?.email ? "\nWe've emailed you a calendar invite." : ""}` });
-          await db
-            .from("conversations")
-            .update({ bot_state: result.state, ...(result.handoff ? { status: "human" } : {}) })
-            .eq("id", conv.id);
-          if (result.handoff) conv.status = "human";
-          for (const r of result.replies) await addBotReply(conv.id, r);
-        } catch (e) {
-          console.error(e);
-          await db.from("conversations").update({ status: "human" }).eq("id", conv.id);
-          conv.status = "human";
-          await addMessage(conv.id, "bot", "Thanks! A member of our team will reply here shortly.");
-        }
-      } else {
-        // a human is handling this chat: still save any phone/email the visitor types
-        const c = extractContact(text);
-        const patch: Record<string, unknown> = {};
-        if (c.phone && !lead?.phone) patch.phone = c.phone;
-        if (c.email && !lead?.email) patch.email = c.email;
-        await saveLead(conv, lead, patch);
-      }
+      const visitorMsg = await processText(conv, text);
 
       return json({
         status: conv.status,

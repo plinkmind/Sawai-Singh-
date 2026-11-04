@@ -16,7 +16,7 @@ const leadFields = [
   { key: 'stage', label: 'Stage', type: 'select', options: STAGES.map((s) => ({ value: s.key, label: s.label })) },
   { key: 'deal_value', label: 'Deal value (₹)', type: 'number' },
   { key: 'score', label: 'Lead score (0–100)', type: 'number' },
-  { key: 'source', label: 'Source', type: 'select', options: ['website', 'landing', 'outreach', 'finder', 'event', 'referral', 'call', 'other'].map((v) => ({ value: v, label: v })) },
+  { key: 'source', label: 'Source', type: 'select', options: ['website', 'facebook', 'instagram', 'whatsapp', 'landing', 'outreach', 'finder', 'event', 'referral', 'call', 'other'].map((v) => ({ value: v, label: v })) },
   { key: 'assigned_to', label: 'Assigned to (team member email)' },
   { key: 'next_step', label: 'Next step', placeholder: 'e.g. Send proposal, call back after demo' },
   { key: 'next_step_at', label: 'Next step on', type: 'datetime', help: 'You get a reminder that morning.' },

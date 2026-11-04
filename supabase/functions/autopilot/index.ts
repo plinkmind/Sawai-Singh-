@@ -20,7 +20,9 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { aiChat, loadAIConfig, parseJsonLoose, type AIConfig } from "./ai.ts";
-import { aiProposal, aiTemperature, b64, makeIcs, meetingLink, ruleTemperature, templateProposal } from "./extras.ts";
+import {
+  addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar,
+} from "./extras.ts";
 import {
   cleanOpening, type Ctx, decide, type Decision, firstEmail, followupEmail, newPartOfReply, openingPrompt, replyPrompt, ruleReply, type Slot,
 } from "./brain.ts";
@@ -492,10 +494,11 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
       const off = k.offerings.find((o: any) => o.id === opp?.offering_id);
       const topic = [off?.name, opp?.title].filter(Boolean).join(" · ").slice(0, 300) || null;
       const meet = meetingLink(s.meeting_link_base, token16());
-      await db.from("calls").insert({
+      const { data: callRow } = await db.from("calls").insert({
         lead_id: lead.id, conversation_id: conv.id, name: lead.name, phone: lead.phone, email: who, organization: lead.organization,
         topic, scheduled_at: slot.iso, requested_time: slot.label, status: "scheduled", booked_via: "autopilot", meet_url: meet,
-      });
+      }).select().single();
+      if (callRow) await addToGoogleCalendar(db, callRow, s).catch((e) => console.error("calendar", e));
       // calendar invite for the client and the team (opens in Google / Outlook / Apple calendar)
       const ics = makeIcs({
         uid: `${conv.id}-${slot.iso}`, startIso: slot.iso, minutes: 30,
@@ -800,6 +803,41 @@ Deno.serve(async (req) => {
         else await db.from("app_secrets").delete().eq("name", "ai_key");
         await db.from("bot_settings").update({ ai_has_key: !!key }).eq("id", 1);
         return json({ ok: true, has_key: !!key });
+      }
+      // tokens for Channels / Google Calendar, stored server-side only
+      case "save_secret": {
+        const ALLOWED = ["meta_app_secret", "meta_page_token", "wa_token", "google_sa"];
+        const name = String(body.name ?? "");
+        if (!ALLOWED.includes(name)) return json({ error: "unknown secret" }, 400);
+        const value = String(body.value ?? "").trim();
+        if (name === "google_sa" && value) {
+          try {
+            const j = JSON.parse(value);
+            if (!j.client_email || !j.private_key) throw new Error();
+          } catch { return json({ error: "That is not a Google service account key file (JSON with client_email and private_key)." }, 400); }
+        }
+        if (value.length > 20000) return json({ error: "too long" }, 400);
+        if (value) await db.from("app_secrets").upsert({ name, secret: value, updated_at: new Date(Date.now()).toISOString() });
+        else await db.from("app_secrets").delete().eq("name", name);
+        const { data: cur } = await db.from("bot_settings").select("has_secret").eq("id", 1).maybeSingle();
+        const has = { ...(cur?.has_secret ?? {}), [name]: !!value };
+        if (name === "google_sa" && value) has.google_sa_email = JSON.parse(value).client_email;
+        await db.from("bot_settings").update({ has_secret: has }).eq("id", 1);
+        return json({ ok: true, has_secret: has });
+      }
+      case "test_calendar": {
+        try { return json(await testGoogleCalendar(db, await getSettings())); } catch (e) { return json({ error: (e as Error).message }, 400); }
+      }
+      case "calendar_sync_call": {
+        // a call was added, moved or cancelled on the Calls page
+        const { data: c } = await db.from("calls").select("*").eq("id", body.call_id).maybeSingle();
+        if (!c) return json({ error: "call not found" }, 404);
+        const st = await getSettings();
+        try {
+          await removeFromGoogleCalendar(db, c, st);
+          if (c.status === "scheduled" && c.scheduled_at) await addToGoogleCalendar(db, { ...c, google_event_id: null }, st);
+          return json({ ok: true });
+        } catch (e) { return json({ error: (e as Error).message }, 400); }
       }
       case "test_ai":
         return json(await testAI());
