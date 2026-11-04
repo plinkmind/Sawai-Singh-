@@ -189,7 +189,7 @@ function ctxFor(s: any, k: any, opp: any, slots: Slot[], history: any[], phoneKn
     settings: s,
     offerings: k.offerings,
     faqs: k.faqs,
-    opp: { title: opp?.title ?? "your requirement", url: opp?.url ?? "", summary: opp?.summary },
+    opp: { title: opp?.title ?? "your requirement", url: opp?.url ?? "", summary: opp?.summary, kind: opp?.kind ?? null, org: opp?.org_name ?? null, contactName: opp?.contact_name ?? null },
     offering: k.offerings.find((o: any) => o.id === opp?.offering_id) ?? null,
     slots,
     history,
@@ -202,7 +202,7 @@ function ctxFor(s: any, k: any, opp: any, slots: Slot[], history: any[], phoneKn
 async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: number }, out: any) {
   const min = Number(s.autopilot_min_score ?? 50);
   const { data: opps } = await db.from("opportunities").select("*")
-    .eq("status", "new").is("bot_stage", null).gte("match_score", min)
+    .eq("status", "new").is("bot_stage", null).gte("match_score", min).eq("auto_contact", true)
     .order("match_score", { ascending: false }).order("created_at", { ascending: false }).limit(60);
 
   let perRun = Math.min(5, budget.left);
@@ -211,6 +211,12 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
     if (!EMAIL_RE.test(email)) {
       await db.from("opportunities").update({ bot_stage: "no_email" }).eq("id", opp.id);
       out.no_email++;
+      continue;
+    }
+    // organisations from the Client Finder: only checked (verified) addresses are emailed by the bot
+    if (opp.kind === "prospect" && !["verified", "domain_ok"].includes(opp.email_status)) {
+      await db.from("opportunities").update({ bot_stage: "unverified" }).eq("id", opp.id);
+      out.unverified = (out.unverified ?? 0) + 1;
       continue;
     }
     if (perRun <= 0) break;
@@ -806,7 +812,7 @@ Deno.serve(async (req) => {
       }
       // tokens for Channels / Google Calendar, stored server-side only
       case "save_secret": {
-        const ALLOWED = ["meta_app_secret", "meta_page_token", "wa_token", "google_sa"];
+        const ALLOWED = ["meta_app_secret", "meta_page_token", "wa_token", "google_sa", "google_places_key", "hunter_key", "serper_key", "apollo_key"];
         const name = String(body.name ?? "");
         if (!ALLOWED.includes(name)) return json({ error: "unknown secret" }, 400);
         const value = String(body.value ?? "").trim();

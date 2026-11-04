@@ -9,7 +9,7 @@
 //   • APIs — any platform's JSON API with your API key (api.ts); keys are stored server-side only
 //
 // Deploy: supabase functions deploy finder --no-verify-jwt
-//         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts)
+//         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts, prospects.ts)
 // Secret: CRON_SECRET (same text used in 006_schedule.sql)
 //
 // Actions (POST JSON):
@@ -28,6 +28,7 @@ import { fetchApi, type ApiConfig } from "./api.ts";
 import { parseFeed } from "./feeds.ts";
 import { aiCheck, extractBudget, extractDeadline, extractEmail, pdfLinks, readPdf } from "./smart.ts";
 import { loadAIConfig } from "./ai.ts";
+import { apolloEmail, apolloSearch, buildProspect, checkEmail, domainOf, googlePlaces, isSendable, type Prospect, serperPlaces } from "./prospects.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -155,6 +156,256 @@ function score(items: FoundItem[], offerings: any[], hint: string | null, minSco
     })
     .filter((i) => i.offering_id && i.score >= minScore)
     .sort((a, b) => b.score - a.score);
+}
+
+// ───────────── Client Finder: verified organisations (Google Maps → own website → Hunter.io) ─────────────
+const monthKey = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 7);
+
+type Found = Prospect & { dedupe: string; contact_name?: string | null; contact_title?: string | null; org_override?: string | null };
+
+// deno-lint-ignore no-explicit-any
+function prospectRow(r: Found, o: { label: string; title: string; summary: string; offering_id: any; auto: boolean; search_id: any; matched: string }) {
+  return {
+    source_name: o.label.slice(0, 200),
+    url: (r.website || `https://${r.domain}`).slice(0, 1000),
+    dedupe_key: r.dedupe.slice(0, 1000),
+    title: o.title.slice(0, 300),
+    summary: o.summary.slice(0, 1500),
+    published_at: new Date(Date.now()).toISOString(),
+    offering_id: o.offering_id ?? null,
+    match_score: 70,
+    matched: [o.matched.slice(0, 60)],
+    contact_email: r.email && r.email_status !== "invalid" ? r.email : null,
+    contact_phone: r.phone ?? null,
+    budget: null,
+    status: "new",
+    deadline: null,
+    doc_read: false,
+    ai_fit: null,
+    ai_reason: null,
+    ai_checked: false,
+    kind: "prospect",
+    email_status: r.email ? r.email_status : null,
+    email_source: r.email ? r.email_source : null,
+    auto_contact: o.auto,
+    place_id: r.place_id || null,
+    org_name: (r.org_override || r.name).slice(0, 200),
+    search_id: o.search_id ?? null,
+    contact_name: r.contact_name ?? null,
+    contact_title: r.contact_title ?? null,
+  };
+}
+
+// deno-lint-ignore no-explicit-any
+async function creditsState(settings: any, field: "hunter" | "apollo") {
+  const used = settings?.[`${field}_used`]?.month === monthKey() ? Number(settings[`${field}_used`].credits) || 0 : 0;
+  const left = { credits: Math.max(0, Number(settings?.[`${field}_credit_limit`] ?? 50) - used) };
+  const start = left.credits;
+  const save = async () => {
+    if (left.credits !== start) await db.from("bot_settings").update({ [`${field}_used`]: { month: monthKey(), credits: used + (start - left.credits) } }).eq("id", 1);
+  };
+  return { left, start, save };
+}
+
+// deno-lint-ignore no-explicit-any
+async function runProspectSearch(search: any) {
+  const { data: settings } = await db.from("bot_settings").select("*").eq("id", 1).maybeSingle();
+  const { data: keys } = await db.from("app_secrets").select("name, secret").in("name", ["google_places_key", "hunter_key", "serper_key", "apollo_key"]);
+  const key = (n: string) => keys?.find((k) => k.name === n)?.secret ?? null;
+  const hunterKey = key("hunter_key");
+  const hunter = await creditsState(settings, "hunter");
+  const provider = String(search.provider || "google");
+  const text = [search.query, search.city && `in ${search.city}`].filter(Boolean).join(" ");
+  let found = 0;
+  let fresh = 0;
+  const results: Found[] = [];
+  let apolloUsed = 0;
+  let apolloLeft: number | null = null;
+
+  if (provider === "apollo") {
+    const apolloKey = key("apollo_key");
+    if (!apolloKey) throw new Error("Add your Apollo.io API key in Find clients → Keys.");
+    const titles = String(search.titles ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+    if (!titles.length) throw new Error("Add the job titles to look for, e.g. Principal, Director.");
+    const apollo = await creditsState(settings, "apollo");
+    const people = await apolloSearch(apolloKey, { titles, location: search.city, keywords: search.keywords || search.query, max: Math.min(60, Number(search.max_results) || 20) });
+    found = people.length;
+    const keysWanted = people.map((p) => `apollo:${p.id}`);
+    const { data: known } = keysWanted.length ? await db.from("opportunities").select("dedupe_key").in("dedupe_key", keysWanted) : { data: [] };
+    const knownSet = new Set((known ?? []).map((k) => k.dedupe_key));
+    const todo = people.filter((p) => !knownSet.has(`apollo:${p.id}`));
+    fresh = todo.length;
+    for (const p of todo) {
+      if (apollo.left.credits < 1) break;
+      try {
+        const m = await apolloEmail(apolloKey, p.id);
+        apollo.left.credits -= 1;
+        let status: Prospect["email_status"] = null;
+        if (m.email) status = m.status === "verified" ? "verified" : await checkEmail(m.email, { hunterKey, hunterLeft: hunter.left, trusted: false });
+        const website = m.website || (p.domain ? `https://${p.domain}` : "");
+        results.push({
+          place_id: "", website, domain: p.domain || domainOf(website), name: p.org, description: `${p.title} at ${p.org}.`,
+          email: m.email, email_source: m.email ? "apollo" : null, email_status: status, phone: null,
+          dedupe: `apollo:${p.id}`, contact_name: m.name || p.first_name, contact_title: p.title,
+        });
+      } catch (e) {
+        if (!results.length) throw e;
+        break;
+      }
+    }
+    await apollo.save();
+    apolloUsed = apollo.start - apollo.left.credits;
+    apolloLeft = apollo.left.credits;
+  } else {
+    let places;
+    if (provider === "serper") {
+      const k = key("serper_key");
+      if (!k) throw new Error("Add your Serper API key in Find clients → Keys.");
+      places = await serperPlaces(k, text, Math.min(60, Number(search.max_results) || 20));
+    } else {
+      const k = key("google_places_key");
+      if (!k) throw new Error("Add your Google Places API key in Find clients → Keys.");
+      places = await googlePlaces(k, text, Math.min(60, Number(search.max_results) || 20));
+    }
+    found = places.length;
+    // organisations already found before are skipped (by place ID)
+    const ids = places.map((p) => `gplace:${p.place_id}`);
+    const { data: known } = ids.length ? await db.from("opportunities").select("dedupe_key").in("dedupe_key", ids) : { data: [] };
+    const knownSet = new Set((known ?? []).map((k) => k.dedupe_key));
+    const todo = places.filter((p) => !knownSet.has(`gplace:${p.place_id}`));
+    fresh = todo.length;
+    for (let i = 0; i < todo.length; i += 4) {
+      const batch = await Promise.all(todo.slice(i, i + 4).map((p) => buildProspect(p, { hunterKey, hunterLeft: hunter.left }).catch(() => null)));
+      // a website we couldn't read (blocked / down) gives nothing worth saving
+      for (const r of batch) if (r && r.name && !r.note) results.push({ ...r, dedupe: `gplace:${r.place_id}` });
+    }
+  }
+  await hunter.save();
+
+  const label = provider === "apollo"
+    ? `Apollo · ${search.titles}${search.city ? ` · ${search.city}` : ""}`
+    : `${provider === "serper" ? "Maps (Serper)" : "Google Maps"} · ${search.query}${search.city ? ` · ${search.city}` : ""}`;
+  const rows = results.map((r) => prospectRow(r, {
+    label,
+    title: `${r.name}${search.city ? ` — ${search.city}` : ""}`,
+    summary: [r.description, provider === "apollo" ? `Contact: ${r.contact_name ?? ""}${r.contact_title ? `, ${r.contact_title}` : ""}.` : `Found by searching "${text}".`, r.phone && `Phone (from their website): ${r.phone}`].filter(Boolean).join(" "),
+    offering_id: search.offering_id, auto: search.auto_email !== false, search_id: search.id, matched: String(search.query || search.titles || ""),
+  }));
+  let saved = 0;
+  if (rows.length) {
+    const { data, error } = await db.from("opportunities").upsert(rows, { onConflict: "dedupe_key", ignoreDuplicates: true }).select("id");
+    if (error) throw error;
+    saved = data?.length ?? 0;
+  }
+  return {
+    found, new: fresh, saved, verified: results.filter((r) => isSendable(r.email_status)).length,
+    no_website: provider === "apollo" ? 0 : fresh - results.length,
+    hunter_credits_used: Math.round((hunter.start - hunter.left.credits) * 10) / 10,
+    hunter_credits_left: hunterKey ? Math.round(hunter.left.credits * 10) / 10 : null,
+    apollo_credits_used: apolloUsed, apollo_credits_left: apolloLeft,
+    preview: results.slice(0, 10).map((r) => ({ name: r.name, website: r.website, email: r.email, email_status: r.email_status, email_source: r.email_source, phone: r.phone, contact: [r.contact_name, r.contact_title].filter(Boolean).join(", ") || null })),
+  };
+}
+
+// ───────────── Import a list (CSV from Sales Navigator, an event, Apollo export…) → checked prospects ─────────────
+// deno-lint-ignore no-explicit-any
+async function importList(body: any) {
+  const list = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
+  if (!list.length) return { error: "The file has no rows." };
+  const { data: settings } = await db.from("bot_settings").select("*").eq("id", 1).maybeSingle();
+  const { data: hk } = await db.from("app_secrets").select("secret").eq("name", "hunter_key").maybeSingle();
+  const hunterKey = hk?.secret ?? null;
+  const hunter = await creditsState(settings, "hunter");
+  const label = `Imported · ${String(body.label || "list").slice(0, 80)}`;
+  const str = (v: unknown, n: number) => String(v ?? "").trim().slice(0, n);
+
+  const prepared = list.map((r: any) => {
+    const email = str(r.email, 120).toLowerCase();
+    let website = str(r.website, 300);
+    if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
+    const domain = website ? domainOf(website) : email.split("@")[1] ?? "";
+    return { email, website, domain, org: str(r.organization || r.company, 150), name: str(r.name, 100), title: str(r.title, 100), phone: str(r.phone, 30), city: str(r.city, 60) };
+  }).filter((r: any) => r.email || r.website);
+
+  const keysWanted = prepared.map((r: any) => `import:${r.email || r.domain}`);
+  const { data: known } = keysWanted.length ? await db.from("opportunities").select("dedupe_key").in("dedupe_key", keysWanted) : { data: [] };
+  const knownSet = new Set((known ?? []).map((k) => k.dedupe_key));
+  const todo = prepared.filter((r: any) => !knownSet.has(`import:${r.email || r.domain}`));
+
+  const results: Found[] = [];
+  let siteReads = 0;
+  for (let i = 0; i < todo.length; i += 6) {
+    await Promise.all(todo.slice(i, i + 6).map(async (r: any) => {
+      let email = r.email || null;
+      let source: Prospect["email_source"] = email ? "website" : null;
+      let name = r.org;
+      let phone = r.phone || null;
+      // no email in the file, but a website → read their contact page (max 60 per import)
+      if (!email && r.website && siteReads < 60) {
+        siteReads++;
+        const p = await buildProspect({ place_id: "", website: r.website }, { hunterKey, hunterLeft: hunter.left }).catch(() => null);
+        if (p?.email) { email = p.email; source = p.email_source; }
+        name = name || p?.name || r.domain;
+        phone = phone || p?.phone || null;
+      }
+      // trusted only when the email is on the organisation's own website domain (not just any Gmail in the file)
+      const sameDomain = !!email && !!r.website && email.endsWith(`@${domainOf(r.website)}`);
+      const status = email ? await checkEmail(email, { hunterKey, hunterLeft: hunter.left, trusted: sameDomain || source === "website" && !r.email }) : null;
+      results.push({
+        place_id: "", website: r.website, domain: r.domain, name: name || r.domain || email?.split("@")[1] || "Organisation",
+        description: [r.title && r.name ? `${r.name}, ${r.title}.` : "", r.city].filter(Boolean).join(" "),
+        email, email_source: source, email_status: status, phone, dedupe: `import:${r.email || r.domain}`,
+        contact_name: r.name || null, contact_title: r.title || null,
+      });
+    }));
+  }
+  await hunter.save();
+  const rows = results.map((r) => prospectRow(r, {
+    label, title: r.name, summary: `${r.description} Imported from "${String(body.label || "list")}".`.trim(),
+    offering_id: body.offering_id || null, auto: body.auto_email !== false, search_id: null, matched: "imported list",
+  }));
+  let saved = 0;
+  if (rows.length) {
+    const { data, error } = await db.from("opportunities").upsert(rows, { onConflict: "dedupe_key", ignoreDuplicates: true }).select("id");
+    if (error) return { error: error.message };
+    saved = data?.length ?? 0;
+  }
+  return {
+    rows: list.length, skipped_known: prepared.length - todo.length, saved,
+    verified: results.filter((r) => r.email_status === "verified").length,
+    checked: results.filter((r) => r.email_status === "domain_ok").length,
+    not_verified: results.filter((r) => r.email_status === "risky").length,
+    invalid: results.filter((r) => r.email_status === "invalid").length,
+    no_email: results.filter((r) => !r.email).length,
+  };
+}
+
+// deno-lint-ignore no-explicit-any
+async function runSearchAndRecord(search: any) {
+  try {
+    const r = await runProspectSearch(search);
+    if (search.id) await db.from("prospect_searches").update({ last_run_at: new Date(Date.now()).toISOString(), last_found: r.saved, last_error: null }).eq("id", search.id);
+    if (r.saved) {
+      await db.from("alerts").insert({
+        kind: "info",
+        title: `Client Finder: ${r.saved} new ${r.saved === 1 ? "contact" : "contacts"} for "${search.query || search.titles}${search.city ? ` in ${search.city}` : ""}", ${r.verified} with a verified email`,
+        body: search.auto_email !== false ? "Autopilot will email the verified ones." : "Review them in Opportunities.", link: "/opportunities",
+      });
+    }
+    return r;
+  } catch (e) {
+    const msg = (e as Error).message;
+    if (search.id) await db.from("prospect_searches").update({ last_run_at: new Date(Date.now()).toISOString(), last_error: msg.slice(0, 300) }).eq("id", search.id);
+    return { error: msg };
+  }
+}
+
+// one due search per finder run (keeps the run short and Google/Hunter usage low)
+async function dueProspectSearch() {
+  const { data } = await db.from("prospect_searches").select("*").eq("active", true).order("last_run_at", { ascending: true, nullsFirst: true }).limit(20);
+  const due = (data ?? []).find((x) => !x.last_run_at || Date.now() - new Date(x.last_run_at).getTime() >= (Number(x.every_days) || 7) * 86400000 - 3600000);
+  if (!due) return null;
+  return { search: due.query || due.titles, ...(await runSearchAndRecord(due)) };
 }
 
 // ───────────── "Save to PlinkMind": a post the team found while browsing ─────────────
@@ -433,7 +684,8 @@ async function run() {
       link: "/opportunities",
     });
   }
-  return { added, leads: leadsMade, ai_dismissed: aiDismissed, ai_used: !!ai, report, sync };
+  const prospects = await dueProspectSearch().catch((e) => ({ error: String(e?.message ?? e) }));
+  return { added, leads: leadsMade, ai_dismissed: aiDismissed, ai_used: !!ai, report, sync, prospects };
 }
 
 Deno.serve(async (req) => {
@@ -474,6 +726,20 @@ Deno.serve(async (req) => {
     }
 
     // "Save to PlinkMind" button: a post you found yourself (LinkedIn, Facebook, any site)
+    // Client Finder: import a list (CSV) → checked prospects
+    if (body?.action === "import_list") {
+      const r = await importList(body);
+      return json(r, "error" in r ? 400 : 200);
+    }
+
+    // Client Finder: run one search now (from the Find clients page)
+    if (body?.action === "prospect_run") {
+      const { data: search } = await db.from("prospect_searches").select("*").eq("id", body.search_id).maybeSingle();
+      if (!search) return json({ error: "Search not found" }, 404);
+      const r = await runSearchAndRecord(search);
+      return json(r, "error" in r ? 400 : 200);
+    }
+
     if (body?.action === "save_post") {
       return json(await savePost(body));
     }

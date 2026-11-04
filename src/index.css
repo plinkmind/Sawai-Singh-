@@ -462,3 +462,8 @@ body.widget-body { background: transparent; }
 .ch-dot.facebook { background: #0866ff; }
 .ch-dot.instagram { background: #d62976; }
 .ch-dot.whatsapp { background: #25d366; }
+
+/* Find clients */
+.search-list { display: grid; gap: 8px; }
+.search-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.search-row.paused { opacity: .6; }

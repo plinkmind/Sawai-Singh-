@@ -1,0 +1,362 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Building2, Plus, Play, Pause, Trash2, Search, ShieldCheck, ExternalLink, KeyRound, Bot, Upload, Users } from 'lucide-react';
+import { supabase, timeAgo } from '../lib/supabase';
+import { invokeFn } from '../components/AutopilotSettings';
+import { SecretField } from '../components/ChannelsSettings';
+
+// Ready search ideas per offering category (who buys PlinkMind's offerings)
+const IDEAS = {
+  education: ['CBSE schools', 'international schools', 'ICSE schools', 'engineering colleges', 'coaching institutes', 'universities'],
+  health: ['multispeciality hospitals', 'nursing colleges', 'medical colleges', 'physiotherapy centres', 'rehabilitation centres'],
+  real: ['real estate developers', 'builders', 'interior designers', 'architects', 'real estate agents'],
+  drone: ['mining companies', 'solar power plants', 'infrastructure construction companies', 'agriculture FPO', 'surveyors'],
+  defence: ['defence training institutes', 'police training academies', 'NCC units'],
+  vr: ['event management companies', 'advertising agencies', 'museums', 'shopping malls', 'automobile showrooms'],
+};
+const ideasFor = (cat = '') => {
+  const c = cat.toLowerCase();
+  const key = Object.keys(IDEAS).find((k) => c.includes(k)) ?? 'vr';
+  return IDEAS[key];
+};
+
+const STATUS = {
+  verified: { cls: 'on-tag', text: 'Verified email' },
+  domain_ok: { cls: 'on-tag', text: 'Checked email' },
+  risky: { cls: 'warn-tag', text: 'Not verified' },
+  invalid: { cls: 'danger-tag', text: 'Email doesn\'t work' },
+};
+export const EmailStatus = ({ status }) => (status && STATUS[status]
+  ? <span className={`tag ${STATUS[status].cls}`} title={status === 'domain_ok' ? 'Published on their own website, and their email domain receives mail' : ''}>
+      <ShieldCheck size={12} className="inline-icon" /> {STATUS[status].text}
+    </span>
+  : null);
+
+const PROVIDERS = [
+  { value: 'serper', label: 'Maps via Serper — free 2,500 searches, no card', help: 'Google Maps results through Serper.dev. Easiest to start.' },
+  { value: 'google', label: 'Google Maps (Places API) — needs a card', help: 'Official Google API; free monthly allowance, then paid.' },
+  { value: 'apollo', label: 'Apollo.io — decision makers by job title', help: 'Finds people like Principals or Hospital Administrators and reveals their work email (uses Apollo credits).' },
+];
+const TITLE_IDEAS = ['Principal', 'Director', 'Administrator', 'Chairman', 'Head of Training', 'Marketing Head', 'Founder', 'CEO', 'Medical Superintendent'];
+
+const empty = { provider: 'serper', query: '', titles: '', keywords: '', city: '', offering_id: '', max_results: 20, every_days: 7, auto_email: true, active: true };
+
+// simple CSV reader (quoted cells, commas, new lines)
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',' || c === ';' || c === '\t') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x.trim()));
+}
+const COLS = {
+  email: /e-?mail/i, website: /web|site|domain|url/i, organization: /company|organi[sz]ation|account|school|hospital|business|firm/i,
+  name: /^(full ?name|name|contact|person|first ?name)$/i, title: /title|designation|position|role/i, phone: /phone|mobile|contact ?no/i, city: /city|location|town/i,
+};
+function csvToRows(text) {
+  const all = parseCsv(text);
+  if (all.length < 2) return [];
+  const head = all[0].map((h) => h.trim());
+  const idx = {};
+  for (const [k, re] of Object.entries(COLS)) idx[k] = head.findIndex((h) => re.test(h) && !Object.values(idx).includes(head.indexOf(h)));
+  return all.slice(1).map((r) => Object.fromEntries(Object.entries(idx).filter(([, i]) => i >= 0).map(([k, i]) => [k, (r[i] ?? '').trim()])));
+}
+
+export default function FindClients() {
+  const [searches, setSearches] = useState([]);
+  const [offerings, setOfferings] = useState([]);
+  const [settings, setSettings] = useState({});
+  const [form, setForm] = useState(empty);
+  const [busy, setBusy] = useState('');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+
+  const load = async () => {
+    const { data, error: e } = await supabase.from('prospect_searches').select('*').order('created_at', { ascending: false });
+    if (e) setError(e.message.includes('prospect_searches') ? 'Run supabase/migrations/016_client_finder.sql in Supabase first.' : e.message);
+    setSearches(data ?? []);
+    const { data: s } = await supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle();
+    setSettings(s ?? {});
+  };
+  useEffect(() => {
+    load();
+    supabase.from('offerings').select('id, name, category').eq('active', true).order('created_at').then(({ data }) => setOfferings(data ?? []));
+  }, []);
+
+  const offering = offerings.find((o) => o.id === form.offering_id);
+  const has = settings.has_secret ?? {};
+  const month = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 7);
+  const hunterUsed = settings.hunter_used?.month === month ? Number(settings.hunter_used.credits) || 0 : 0;
+
+  const add = async (e) => {
+    e.preventDefault();
+    setError('');
+    const apollo = form.provider === 'apollo';
+    if (!apollo && !form.query.trim()) return setError('Write what kind of organisation to find, e.g. CBSE schools.');
+    if (apollo && !form.titles.trim()) return setError('Write the job titles to find, e.g. Principal, Director.');
+    const { data, error: err } = await supabase.from('prospect_searches')
+      .insert({
+        ...form, query: form.query.trim() || null, titles: form.titles.trim() || null, keywords: form.keywords.trim() || null,
+        city: form.city.trim() || null, offering_id: form.offering_id || null,
+      }).select().single();
+    if (err) return setError(err.message);
+    setForm((f) => ({ ...empty, offering_id: f.offering_id, city: f.city }));
+    await load();
+    run(data);
+  };
+
+  const run = async (s) => {
+    setBusy(s.id);
+    setResult(null);
+    setError('');
+    try {
+      const r = await invokeFn('finder', { action: 'prospect_run', search_id: s.id });
+      setResult({ search: s, ...r });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+      load();
+    }
+  };
+  const update = async (s, patch) => { await supabase.from('prospect_searches').update(patch).eq('id', s.id); load(); };
+  const remove = async (s) => {
+    if (!confirm(`Delete the search "${s.query}${s.city ? ` in ${s.city}` : ''}"? Organisations already found stay in Opportunities.`)) return;
+    await supabase.from('prospect_searches').delete().eq('id', s.id);
+    load();
+  };
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1><Building2 size={22} className="inline-icon" /> Find clients</h1>
+          <p className="muted">
+            Finds real organisations on Google Maps (e.g. CBSE schools in Jaipur), reads each one&apos;s own website for its official email and phone,
+            and checks the email really works. Autopilot then introduces PlinkMind to the verified ones and books calls.
+          </p>
+        </div>
+      </div>
+      {error && <div className="error">{error}</div>}
+
+      <form className="card" onSubmit={add}>
+        <h2 className="card-title"><Search size={16} className="inline-icon" /> New search</h2>
+        <div className="form-grid">
+          <label className="field" style={{ gridColumn: '1 / -1' }}><span>Where to look</span>
+            <select value={form.provider} onChange={(e) => setForm((f) => ({ ...f, provider: e.target.value }))}>
+              {PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+            </select>
+            <small className="muted">{PROVIDERS.find((p) => p.value === form.provider)?.help}</small>
+          </label>
+          <label className="field"><span>For which offering</span>
+            <select value={form.offering_id} onChange={(e) => setForm((f) => ({ ...f, offering_id: e.target.value }))}>
+              <option value="">Choose…</option>
+              {offerings.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            </select>
+          </label>
+          <label className="field"><span>City / area</span>
+            <input value={form.city} placeholder="e.g. Jaipur" onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))} />
+          </label>
+          {form.provider === 'apollo' && (
+            <>
+              <label className="field" style={{ gridColumn: '1 / -1' }}><span>Job titles (comma between)</span>
+                <input value={form.titles} placeholder="e.g. Principal, Director" onChange={(e) => setForm((f) => ({ ...f, titles: e.target.value }))} />
+                <div className="chips" style={{ marginTop: 6 }}>
+                  {TITLE_IDEAS.map((t) => (
+                    <button type="button" key={t} className="chip" onClick={() => setForm((f) => ({ ...f, titles: [f.titles, t].filter(Boolean).join(', ') }))}>{t}</button>
+                  ))}
+                </div>
+              </label>
+            </>
+          )}
+          <label className="field" style={{ gridColumn: '1 / -1' }}><span>{form.provider === 'apollo' ? 'Kind of organisation (keywords)' : 'Which organisations'}</span>
+            <input value={form.query} placeholder="e.g. CBSE schools" onChange={(e) => setForm((f) => ({ ...f, query: e.target.value, keywords: f.provider === 'apollo' ? e.target.value : f.keywords }))} />
+            <div className="chips" style={{ marginTop: 6 }}>
+              {ideasFor(offering?.category ?? offering?.name ?? '').map((q) => (
+                <button type="button" key={q} className={`chip ${form.query === q ? 'on' : ''}`} onClick={() => setForm((f) => ({ ...f, query: q }))}>{q}</button>
+              ))}
+            </div>
+          </label>
+          <label className="field"><span>How many per search</span>
+            <select value={form.max_results} onChange={(e) => setForm((f) => ({ ...f, max_results: Number(e.target.value) }))}>
+              <option value={20}>20</option><option value={40}>40</option><option value={60}>60</option>
+            </select>
+          </label>
+          <label className="field"><span>Search again for new ones every</span>
+            <select value={form.every_days} onChange={(e) => setForm((f) => ({ ...f, every_days: Number(e.target.value) }))}>
+              <option value={7}>week</option><option value={14}>2 weeks</option><option value={30}>month</option>
+            </select>
+          </label>
+          <label className="check" style={{ gridColumn: '1 / -1' }}>
+            <input type="checkbox" checked={form.auto_email} onChange={(e) => setForm((f) => ({ ...f, auto_email: e.target.checked }))} />
+            <span><Bot size={14} className="inline-icon" /> Autopilot emails the verified ones by itself (introduction email, one follow-up, then Waste if no reply)</span>
+          </label>
+        </div>
+        <div className="row-end">
+          <button className="btn primary" disabled={!!busy}><Plus size={16} /> Save & search now</button>
+        </div>
+      </form>
+
+      {result && (
+        <div className="card">
+          <h2 className="card-title">Results for &quot;{result.search.query}{result.search.city ? ` in ${result.search.city}` : ''}&quot;</h2>
+          <p className="small">
+            Google Maps found <b>{result.found}</b> · new <b>{result.new}</b> · saved <b>{result.saved}</b> · with a verified email <b>{result.verified}</b>
+            {result.no_website ? ` · ${result.no_website} without a website (skipped)` : ''}
+            {result.hunter_credits_left !== null && result.hunter_credits_left !== undefined ? ` · Hunter credits left this month: ${result.hunter_credits_left}` : ''}
+            {result.apollo_credits_left !== null && result.apollo_credits_left !== undefined ? ` · Apollo credits left this month: ${result.apollo_credits_left}` : ''}
+          </p>
+          {result.preview?.length > 0 && (
+            <div className="table-scroll">
+              <table className="otable">
+                <thead><tr><th>Organisation</th><th>Contact</th><th>Email</th><th></th><th>Phone</th></tr></thead>
+                <tbody>
+                  {result.preview.map((p) => (
+                    <tr key={p.website}>
+                      <td>{p.website ? <a className="link" href={p.website} target="_blank" rel="noreferrer">{p.name}</a> : p.name}</td>
+                      <td className="small">{p.contact || '—'}</td>
+                      <td>{p.email || <span className="muted">not found</span>}{p.email_source === 'hunter' ? <span className="muted small"> (Hunter)</span> : p.email_source === 'apollo' ? <span className="muted small"> (Apollo)</span> : ''}</td>
+                      <td><EmailStatus status={p.email_status} /></td>
+                      <td>{p.phone || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <Link className="btn sm" to="/opportunities">Open Opportunities</Link>
+        </div>
+      )}
+
+      <div className="card">
+        <h2 className="card-title">Your searches</h2>
+        {searches.length === 0 ? <p className="small muted">No searches yet. Add one above — e.g. Education → Jaipur → CBSE schools.</p> : (
+          <div className="search-list">
+            {searches.map((s) => (
+              <div key={s.id} className={`search-row ${s.active ? '' : 'paused'}`}>
+                <div>
+                  <span className="tag muted-tag">{s.provider === 'apollo' ? 'Apollo' : s.provider === 'serper' ? 'Serper' : 'Google Maps'}</span>{' '}
+                  <b>{s.provider === 'apollo' ? s.titles : s.query}</b>{s.provider === 'apollo' && s.query ? ` at ${s.query}` : ''}{s.city ? ` in ${s.city}` : ''}
+                  <div className="small muted">
+                    {offerings.find((o) => o.id === s.offering_id)?.name ?? 'No offering'} · up to {s.max_results} · every {s.every_days} days ·
+                    {s.auto_email ? ' Autopilot emails verified' : ' you contact them'}
+                  </div>
+                  <div className={`small ${s.last_error ? 'danger-text' : 'muted'}`}>
+                    {s.last_error ? `Problem: ${s.last_error}` : s.last_run_at ? `Last search ${timeAgo(s.last_run_at)} · ${s.last_found ?? 0} new organisations` : 'Not searched yet'}
+                  </div>
+                </div>
+                <div className="row">
+                  <button className="btn sm" onClick={() => run(s)} disabled={!!busy}><Search size={14} /> {busy === s.id ? 'Searching…' : 'Search now'}</button>
+                  <button className="icon-btn" title={s.auto_email ? 'Stop Autopilot emails for this search' : 'Let Autopilot email the verified ones'} onClick={() => update(s, { auto_email: !s.auto_email })}><Bot size={15} className={s.auto_email ? 'green-text' : 'muted'} /></button>
+                  <button className="icon-btn" title={s.active ? 'Pause' : 'Resume'} onClick={() => update(s, { active: !s.active })}>{s.active ? <Pause size={15} /> : <Play size={15} />}</button>
+                  <button className="icon-btn" title="Delete" onClick={() => remove(s)}><Trash2 size={15} /></button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <ImportList offerings={offerings} />
+
+      <div className="card">
+        <h2 className="card-title"><KeyRound size={16} className="inline-icon" /> Keys</h2>
+        <div className="form-grid">
+          <SecretField name="serper_key" label="Serper API key (free, no card)" has={has.serper_key} placeholder="From serper.dev → API key" onSaved={load} />
+          <SecretField name="google_places_key" label="Google Places API key" has={has.google_places_key} placeholder="AIza…" onSaved={load} />
+          <SecretField name="apollo_key" label="Apollo.io API key" has={has.apollo_key} placeholder="Apollo → Settings → Integrations → API" onSaved={load} />
+          <SecretField name="hunter_key" label="Hunter.io API key (optional)" has={has.hunter_key} placeholder="From hunter.io → API" onSaved={load} />
+          <label className="field">
+            <span>Hunter credits per month</span>
+            <input type="number" min={0} value={settings.hunter_credit_limit ?? 50}
+              onChange={(e) => setSettings((p) => ({ ...p, hunter_credit_limit: e.target.value }))}
+              onBlur={(e) => supabase.from('bot_settings').update({ hunter_credit_limit: Number(e.target.value) || 0 }).eq('id', 1)} />
+            <small className="muted">Used this month: {hunterUsed}. Free plan: 50. Finding an email = 1, checking one = 0.5.</small>
+          </label>
+          <label className="field">
+            <span>Apollo credits per month</span>
+            <input type="number" min={0} value={settings.apollo_credit_limit ?? 50}
+              onChange={(e) => setSettings((p) => ({ ...p, apollo_credit_limit: e.target.value }))}
+              onBlur={(e) => supabase.from('bot_settings').update({ apollo_credit_limit: Number(e.target.value) || 0 }).eq('id', 1)} />
+            <small className="muted">Used this month: {settings.apollo_used?.month === month ? settings.apollo_used.credits : 0}. Each revealed email = 1 credit.</small>
+          </label>
+        </div>
+        <p className="small muted" style={{ marginBottom: 0 }}>
+          Setup steps: <b>SETUP-CLIENT-FINDER.md</b>. Google Maps is only used to find organisations; per Google&apos;s terms the app keeps only the place ID,
+          and everything else comes from the organisation&apos;s own website. <a className="link" href="https://developers.google.com/maps/billing-and-pricing/pricing" target="_blank" rel="noreferrer">Google pricing <ExternalLink size={11} className="inline-icon" /></a>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ───────────── Import a list (Sales Navigator, event attendees, Apollo / Clutch exports…) ─────────────
+function ImportList({ offerings }) {
+  const [rows, setRows] = useState([]);
+  const [file, setFile] = useState('');
+  const [opts, setOpts] = useState({ label: '', offering_id: '', auto_email: true });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const pick = async (f) => {
+    if (!f) return;
+    setMsg('');
+    const r = csvToRows(await f.text());
+    setRows(r);
+    setFile(f.name);
+    setOpts((o) => ({ ...o, label: o.label || f.name.replace(/\.(csv|txt)$/i, '') }));
+    if (!r.length) setMsg('No rows found. The first row must be column names, e.g. Name, Company, Email, Website, Title, Phone, City.');
+  };
+  const go = async () => {
+    setBusy(true);
+    setMsg('Checking every email…');
+    try {
+      const r = await invokeFn('finder', { action: 'import_list', rows: rows.slice(0, 500), ...opts, offering_id: opts.offering_id || null });
+      setMsg(`Imported ${r.saved} (skipped ${r.skipped_known} already in the app): ${r.verified} verified, ${r.checked} checked, ${r.not_verified} not verified, ${r.invalid} not working, ${r.no_email} without email.`);
+      setRows([]);
+      setFile('');
+    } catch (err) { setMsg(err.message); } finally { setBusy(false); }
+  };
+  const withEmail = rows.filter((r) => r.email).length;
+  return (
+    <div className="card">
+      <h2 className="card-title"><Users size={16} className="inline-icon" /> Import a list (CSV)</h2>
+      <p className="small muted" style={{ marginTop: -6 }}>
+        Lists you already have: leads you saved from LinkedIn Sales Navigator, event or expo attendees, an Apollo export, a directory you bought.
+        Columns like <b>Name, Company, Email, Website, Title, Phone, City</b> are recognised. Every email is checked; rows without an email get one from their website.
+      </p>
+      <div className="form-grid">
+        <label className="field"><span>CSV file (max 500 rows)</span>
+          <label className="btn sm file-btn"><Upload size={14} /> {file || 'Choose file'}<input type="file" accept=".csv,text/csv,.txt" hidden onChange={(e) => pick(e.target.files?.[0])} /></label>
+          {rows.length > 0 && <small className="muted">{rows.length} rows · {withEmail} with an email · columns: {Object.keys(rows[0]).join(', ')}</small>}
+        </label>
+        <label className="field"><span>Name of this list</span>
+          <input value={opts.label} placeholder="e.g. Education expo Jaipur 2026" onChange={(e) => setOpts((o) => ({ ...o, label: e.target.value }))} />
+        </label>
+        <label className="field"><span>For which offering</span>
+          <select value={opts.offering_id} onChange={(e) => setOpts((o) => ({ ...o, offering_id: e.target.value }))}>
+            <option value="">Choose…</option>
+            {offerings.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+        </label>
+        <label className="check" style={{ alignSelf: 'end' }}>
+          <input type="checkbox" checked={opts.auto_email} onChange={(e) => setOpts((o) => ({ ...o, auto_email: e.target.checked }))} />
+          <span>Autopilot emails the verified ones</span>
+        </label>
+      </div>
+      <div className="row-end">
+        {msg && <span className="small muted">{msg}</span>}
+        <button className="btn primary" onClick={go} disabled={busy || !rows.length}><Upload size={15} /> {busy ? 'Importing…' : `Import ${rows.length || ''}`}</button>
+      </div>
+    </div>
+  );
+}

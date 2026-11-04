@@ -23,11 +23,18 @@ export function draftFor(opp, offering, settings, yourName) {
   const signer = (yourName || fromSettings || 'The PlinkMind team').trim();
   const contactLine = [settings?.website || 'https://plinkmind.world', settings?.contact_phone].filter(Boolean).join(' · ');
 
-  const subject = short(`Regarding your requirement: ${title}`, 110);
+  // an organisation from "Find clients" didn't post a requirement: introduce PlinkMind instead
+  const prospect = opp.kind === 'prospect';
+  const org = (opp.org_name || title).split(' — ')[0];
+  const subject = prospect
+    ? short(`${offering?.name ?? 'Immersive AR / VR solutions'} for ${org}`, 110)
+    : short(`Regarding your requirement: ${title}`, 110);
   const body = [
     'Hello,',
     '',
-    `We came across your requirement "${title}"${host(opp.url) ? ` on ${host(opp.url)}` : ''} and wanted to reach out.`,
+    prospect
+      ? `I'm reaching out because ${org} could benefit from ${offering?.name ?? 'immersive AR / VR solutions'}.`
+      : `We came across your requirement "${title}"${host(opp.url) ? ` on ${host(opp.url)}` : ''} and wanted to reach out.`,
     '',
     `PlinkMind ${offering?.name ? `offers ${offering.name}: ` : 'builds '}${pitch.replace(/^PlinkMind\s+/i, '')}`,
     '',

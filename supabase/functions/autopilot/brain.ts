@@ -35,7 +35,7 @@ export type Ctx = {
   settings: any;
   offerings: any[];
   faqs: any[];
-  opp: { title: string; url: string; summary?: string | null };
+  opp: { title: string; url: string; summary?: string | null; kind?: string | null; org?: string | null; contactName?: string | null };
   offering: any | null;
   slots: Slot[];
   history: { role: string; content: string }[]; // oldest first, without the new reply
@@ -92,7 +92,11 @@ export function signature(settings: any): string {
 const OPT_OUT = "If this isn't relevant to you, just reply \"no\" and we won't email you again.";
 
 // ───────────── Emails the bot starts with ─────────────
+const isProspect = (ctx: Ctx) => ctx.opp.kind === "prospect";
+const orgName = (ctx: Ctx) => String(ctx.opp.org || ctx.opp.title || "your organisation").split(" — ")[0].trim();
+
 export function firstEmail(ctx: Ctx, aiOpening?: string | null): { subject: string; text: string } {
+  if (isProspect(ctx)) return prospectEmail(ctx, aiOpening);
   const title = short(ctx.opp.title ?? "", 90);
   const company = ctx.settings?.company_name || "PlinkMind";
   const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
@@ -122,7 +126,48 @@ export function firstEmail(ctx: Ctx, aiOpening?: string | null): { subject: stri
   return { subject: short(`Regarding your requirement: ${title}`, 110), text };
 }
 
+// An organisation found by the Client Finder: it has no posted requirement, so the first email introduces us
+function pitchLine(ctx: Ctx): string {
+  const company = ctx.settings?.company_name || "PlinkMind";
+  const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
+  if (!desc) return `${company} builds immersive AR, VR and XR solutions for education, real estate, healthcare, drones and brand experiences.`;
+  return desc.toLowerCase().startsWith(company.toLowerCase()) ? desc : `${company} offers ${ctx.offering?.name ?? "this"}: ${desc}`;
+}
+
+function prospectEmail(ctx: Ctx, aiOpening?: string | null): { subject: string; text: string } {
+  const org = orgName(ctx);
+  const offer = ctx.offering?.name ?? "immersive AR / VR solutions";
+  const opening = aiOpening?.trim() || `I'm reaching out because ${org} could benefit from ${offer}.`;
+  const first = String(ctx.opp.contactName ?? "").trim().split(/\s+/)[0];
+  const text = [
+    first && /^[A-Za-z][A-Za-z.'-]{1,30}$/.test(first) ? `Hello ${first},` : "Hello,",
+    "",
+    opening,
+    "",
+    pitchLine(ctx),
+    "",
+    `Would a short 15-minute call be useful to see if this fits ${org}? Just reply with a convenient time, or pick one here: ${ctx.bookingLink}`,
+    "",
+    signature(ctx.settings),
+    "",
+    OPT_OUT,
+  ].join("\n");
+  return { subject: short(`${offer} for ${org}`, 110), text };
+}
+
 export function followupEmail(ctx: Ctx): string {
+  if (isProspect(ctx)) {
+    return [
+      "Hello,",
+      "",
+      `Just following up on my note about ${ctx.offering?.name ?? "our AR / VR solutions"} for ${orgName(ctx)}.`,
+      `If it's of interest, a 15-minute call is enough to see if we're a fit. Reply with a convenient time, or pick one here: ${ctx.bookingLink}`,
+      "",
+      signature(ctx.settings),
+      "",
+      OPT_OUT,
+    ].join("\n");
+  }
   return [
     "Hello,",
     "",
@@ -138,6 +183,22 @@ export function followupEmail(ctx: Ctx): string {
 
 // The AI writes only the personal opening line of the first email; the rest is your fixed text.
 export function openingPrompt(ctx: Ctx): ChatMsg[] {
+  if (isProspect(ctx)) {
+    return [
+      {
+        role: "system",
+        content:
+          "You write the first sentence of a polite, personal B2B introduction email from an Indian technology company to an organisation that has NOT asked for anything. " +
+          "One or two sentences, max 45 words, plain text, no greeting, no signature, no links, no prices, no promises, no flattery. " +
+          "Mention something specific about the organisation from its description and connect it to our offering.",
+      },
+      {
+        role: "user",
+        content: `Organisation: ${orgName(ctx)}\nAbout them (from their website): ${short(String(ctx.opp.summary ?? ""), 500)}\n` +
+          `Our offering: ${ctx.offering?.name ?? "AR/VR/XR solutions"} — ${short(String(ctx.offering?.description ?? ""), 200)}`,
+      },
+    ];
+  }
   return [
     {
       role: "system",
@@ -256,7 +317,9 @@ export function replyPrompt(ctx: Ctx, newReply: string): ChatMsg[] {
     offerings || "- AR, VR and XR solutions",
     faqs ? `\nFAQS:\n${faqs}` : "",
     "",
-    `THE REQUIREMENT WE CONTACTED THEM ABOUT: ${ctx.opp.title}${ctx.opp.summary ? ` — ${short(String(ctx.opp.summary), 400)}` : ""}`,
+    isProspect(ctx)
+      ? `WE INTRODUCED OURSELVES TO: ${orgName(ctx)} (they did not post a requirement), offering ${ctx.offering?.name ?? "our solutions"}.`
+      : `THE REQUIREMENT WE CONTACTED THEM ABOUT: ${ctx.opp.title}${ctx.opp.summary ? ` — ${short(String(ctx.opp.summary), 400)}` : ""}`,
     "",
     "YOUR GOAL: book a short 15-minute call with our team.",
     ctx.slots.length ? `FREE CALL TIMES (India time) you may offer, by number:\n${slotList(ctx.slots)}` : "There are no free call times right now: say our team will propose a time.",

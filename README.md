@@ -58,8 +58,10 @@ plinkmind-sales/
     ├── migrations/013_advanced.sql     # AI fit, deadlines, lead temperature, next steps, tracking, scoreboard
     ├── migrations/014_advanced_schedule.sql # daily to-do email + Monday report (edit placeholders)
     ├── migrations/015_channels.sql     # Messenger, Instagram, WhatsApp, Google Calendar
+    ├── migrations/016_client_finder.sql # Find clients: verified organisations (Google Maps + website + Hunter)
+    ├── migrations/017_more_sources.sql # Serper Maps, Apollo decision makers, CSV import
     ├── functions/autopilot/            # AI sales bot (index.ts, brain.ts, ai.ts, extras.ts)
-    ├── functions/finder/               # Opportunity Finder (index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts)
+    ├── functions/finder/               # Opportunity Finder + Find clients (index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts, prospects.ts)
     ├── functions/notify/               # Brevo email + call reminders
     └── functions/chat/
         ├── index.ts                    # receives messages, saves chats & leads
@@ -125,6 +127,14 @@ In the app, open **Website widget**, copy the one-line script, and paste it befo
 ## Opportunity Finder, Calls & Alerts
 
 Finds public needs and tenders that match your offerings (Google Alerts, RSS feeds, Freelancer.com), lets you email them in one click (Brevo), the chatbot books real call times, and your team gets email + in-app alerts. **Setup steps: see `SETUP-FINDER.md`.**
+
+## All client sources
+
+Google Maps, Serper, Apollo.io, CSV import (Sales Navigator / events), Google Jobs (Indeed, Wellfound…), web & news search, tenders, iDEX, IndiaMART, Messenger/Instagram/WhatsApp. **Overview: see `CLIENT-SOURCES.md`.**
+
+## Find clients — verified organisations
+
+Search "CBSE schools in Jaipur": real organisations from Google Maps, official emails from their own websites (or Hunter.io), every email checked, and Autopilot introduces PlinkMind to the verified ones. **Setup: see `SETUP-CLIENT-FINDER.md`.**
 
 ## Messenger, Instagram, WhatsApp & Google Calendar (batch 2)
 

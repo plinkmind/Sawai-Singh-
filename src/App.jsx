@@ -17,6 +17,7 @@ import WidgetSetup from './pages/WidgetSetup';
 import ChatWidget from './pages/ChatWidget';
 import SavePost from './pages/SavePost';
 import Proposal from './pages/Proposal';
+import FindClients from './pages/FindClients';
 import SchoolsLanding from './marketing/SchoolsLanding';
 import VrLabArticle from './marketing/VrLabArticle';
 
@@ -64,6 +65,7 @@ export default function App() {
           <Route path="outreach" element={<Outreach />} />
           <Route path="insights" element={<Insights />} />
           <Route path="opportunities" element={<Opportunities />} />
+          <Route path="find-clients" element={<FindClients />} />
           <Route path="calls" element={<Calls />} />
           <Route path="offerings" element={<Offerings />} />
           <Route path="events" element={<Events />} />

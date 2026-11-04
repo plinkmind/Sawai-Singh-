@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
   Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound, Bot, MessageSquare, Trash, Target,
-  CalendarClock, FileText, Eye, BrainCircuit, Bookmark,
+  CalendarClock, FileText, Eye, BrainCircuit, Bookmark, Building2,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { supabase, timeAgo } from '../lib/supabase';
@@ -10,6 +10,7 @@ import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
 import { draftFor, ALERT_IDEAS } from '../finder/drafts';
 import { PLATFORMS, API_TEMPLATES, STATE_PORTALS } from '../finder/platforms';
+import { EmailStatus } from './FindClients';
 
 const TABS = [
   { key: 'new', label: 'New' },
@@ -35,6 +36,7 @@ const BOT_BADGE = {
   human: { cls: 'warn', text: 'Needs you — open the conversation' },
   lead: { cls: 'lead', text: 'Interested — in Leads' },
   no_email: { cls: 'muted', text: 'No email found — contact them on the source site' },
+  unverified: { cls: 'warn', text: 'Email not verified — check it, then use Write email' },
 };
 
 function readName() { try { return localStorage.getItem('pm_outreach_name') ?? ''; } catch { return ''; } }
@@ -88,6 +90,8 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         <span className="small muted">{o.source_name} · {timeAgo(o.published_at || o.created_at)}</span>
         {o.budget && <span className="tag muted-tag">{o.budget}</span>}
         <Deadline iso={o.deadline} />
+        {o.kind === 'prospect' && <span className="tag muted-tag" title="Found by Find clients (not a posted requirement)"><Building2 size={12} className="inline-icon" /> Organisation</span>}
+        <EmailStatus status={o.email_status} />
         {o.doc_read && <span className="tag muted-tag" title="The tender document (PDF) was read for details"><FileText size={12} className="inline-icon" /> Document read</span>}
         {o.opened_at && <span className="tag on-tag" title={`Opened ${timeAgo(o.opened_at)}`}><Eye size={12} className="inline-icon" /> Email opened</span>}
       </div>
@@ -201,7 +205,7 @@ function ApiForm({ editing, setEditing }) {
       name: p.name || t.name,
       url: t.url,
       api: {
-        ...(p.api ?? {}), template: id, method: 'GET', auth: t.auth, auth_name: t.auth_name, every_hours: t.every_hours,
+        ...(p.api ?? {}), template: id, method: t.method ?? 'GET', body: t.body ?? '', auth: t.auth, auth_name: t.auth_name, every_hours: t.every_hours,
         url_template: t.url_template ?? '', items_path: t.items_path ?? '', map: t.map ?? {}, trust_all: !!t.trust_all,
       },
     }));

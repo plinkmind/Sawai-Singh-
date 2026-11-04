@@ -19,7 +19,7 @@ function CopyField({ label, value, help }) {
   );
 }
 
-function SecretField({ name, label, has, placeholder, onSaved }) {
+export function SecretField({ name, label, has, placeholder, onSaved }) {
   const [v, setV] = useState('');
   const [msg, setMsg] = useState('');
   const save = async () => {

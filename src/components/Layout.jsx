@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, MessagesSquare, KanbanSquare, Send, TrendingUp, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
-  Radar, PhoneCall,
+  Radar, PhoneCall, Building2,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import Logo from '../components/Logo';
@@ -11,6 +11,7 @@ import AlertToasts, { useAlerts } from './AlertToasts';
 const NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/opportunities', label: 'Opportunities', icon: Radar, badge: 'opps' },
+  { to: '/find-clients', label: 'Find clients', icon: Building2 },
   { to: '/inbox', label: 'Inbox', icon: MessagesSquare, badge: 'inbox' },
   { to: '/calls', label: 'Calls', icon: PhoneCall, badge: 'calls' },
   { to: '/leads', label: 'Leads pipeline', icon: KanbanSquare },
