@@ -6,10 +6,12 @@ import Login from './pages/Login';
 
 // Each page is loaded only when it's opened, so the public chat widget and
 // landing pages stay small and fast for website visitors.
+const GetStarted = lazy(() => import('./pages/GetStarted'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Insights = lazy(() => import('./pages/Insights'));
 const Opportunities = lazy(() => import('./pages/Opportunities'));
 const FindClients = lazy(() => import('./pages/FindClients'));
+const Sources = lazy(() => import('./pages/Sources'));
 const Outreach = lazy(() => import('./pages/Outreach'));
 const Inbox = lazy(() => import('./pages/Inbox'));
 const Calls = lazy(() => import('./pages/Calls'));
@@ -71,7 +73,9 @@ export default function App() {
           <Route path="leads" element={<Leads />} />
           <Route path="outreach" element={<Outreach />} />
           <Route path="insights" element={<Insights />} />
+          <Route path="setup" element={<GetStarted />} />
           <Route path="opportunities" element={<Opportunities />} />
+          <Route path="sources" element={<Sources />} />
           <Route path="find-clients" element={<FindClients />} />
           <Route path="calls" element={<Calls />} />
           <Route path="offerings" element={<Offerings />} />

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
   Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound, Bot, MessageSquare, Trash, Target,
@@ -7,11 +7,9 @@ import {
 import { Link } from 'react-router-dom';
 import { supabase, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
-import { Field } from '../components/CrudPage';
-import { draftFor, ALERT_IDEAS } from '../finder/drafts';
-import { PLATFORMS, API_TEMPLATES, STATE_PORTALS } from '../finder/platforms';
+import { draftFor } from '../finder/drafts';
 import { EmailStatus } from './FindClients';
-import { TABS, tabQuery } from '../finder/opportunityData';
+import { LIST_TABS, tabQuery } from '../finder/opportunityData';
 import { gmailComposeUrl } from '../lib/gmail';
 import OpportunityExport from '../components/OpportunityExport';
 
@@ -142,546 +140,6 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
   );
 }
 
-// ───────────── "Save to PlinkMind" browser button ─────────────
-function SaveButtonCard() {
-  const ref = useRef(null);
-  const origin = window.location.origin;
-  const code = `javascript:(()=>{const s=String(getSelection()).slice(0,3000);window.open('${origin}/save?u='+encodeURIComponent(location.href)+'&t='+encodeURIComponent(document.title)+'&s='+encodeURIComponent(s),'pmsave','width=540,height=780')})()`;
-  // set the link by hand: React doesn't allow "javascript:" links in JSX
-  useEffect(() => { ref.current?.setAttribute('href', code); }, [code]);
-  return (
-    <div className="card save-card">
-      <h2 className="card-title"><Bookmark size={16} className="inline-icon" /> "Save to PlinkMind" button — for LinkedIn, Facebook, Instagram and any site</h2>
-      <ol className="small save-steps">
-        <li>Show your browser's bookmarks bar (Chrome: <b>Ctrl + Shift + B</b>).</li>
-        <li>Drag this button onto the bookmarks bar: <a ref={ref} className="btn sm primary bookmarklet" onClick={(e) => e.preventDefault()} title="Drag me to your bookmarks bar"><Bookmark size={14} /> Save to PlinkMind</a></li>
-        <li>While scrolling, when you see a post like "looking for a VR vendor", <b>select its text</b> and click the bookmark. A small window saves it, shows the match % and writes your reply.</li>
-      </ol>
-      <p className="small muted" style={{ marginBottom: 0 }}>
-        You do the scrolling, so your accounts stay safe. On a phone: copy the post, then open <a className="link" href="/save" target="_blank" rel="noreferrer">{origin}/save</a> and paste it.
-      </p>
-    </div>
-  );
-}
-
-// ───────────── Sources tab ─────────────
-const sourceFields = [
-  { key: 'name', label: 'Name', required: true, placeholder: 'e.g. Google Alert · VR lab tender' },
-  { key: 'kind', label: 'Type', type: 'select', options: [
-    { value: 'webpage', label: 'Website page (watch for new items)' },
-    { value: 'rss', label: 'Google Alert / RSS feed' },
-    { value: 'freelancer', label: 'Freelancer.com search' },
-    { value: 'api', label: 'API (with your API key)' },
-  ] },
-  { key: 'url', label: 'Address', type: 'url', placeholder: 'https://…' },
-  { key: 'follow', label: 'Also read each new item\'s own page (better matching for challenges / tenders)', type: 'checkbox' },
-  { key: 'query', label: 'Search words (for Freelancer)', placeholder: 'e.g. 360 virtual tour' },
-  { key: 'offering_id', label: 'Usually about this offering (optional)', type: 'select' },
-  { key: 'active', label: 'Active — check this source automatically', type: 'checkbox' },
-];
-
-// ───────────── API source form ─────────────
-function ApiForm({ editing, setEditing }) {
-  const api = editing.api ?? {};
-  const setApi = (k, v) => setEditing((p) => ({ ...p, api: { ...(p.api ?? {}), [k]: v } }));
-  const setMap = (k, v) => setEditing((p) => ({ ...p, api: { ...(p.api ?? {}), map: { ...(p.api?.map ?? {}), [k]: v } } }));
-  const [adv, setAdv] = useState(false);
-  const tpl = API_TEMPLATES.find((t) => t.id === (api.template ?? 'custom')) ?? API_TEMPLATES[0];
-
-  const useTemplate = (id) => {
-    const t = API_TEMPLATES.find((x) => x.id === id);
-    setEditing((p) => ({
-      ...p,
-      name: p.name || t.name,
-      url: t.url,
-      api: {
-        ...(p.api ?? {}), template: id, method: t.method ?? 'GET', body: t.body ?? '', auth: t.auth, auth_name: t.auth_name, every_hours: t.every_hours,
-        url_template: t.url_template ?? '', items_path: t.items_path ?? '', map: t.map ?? {}, trust_all: !!t.trust_all,
-      },
-    }));
-  };
-
-  return (
-    <div className="api-form">
-      <label className="field">
-        <span>Platform</span>
-        <select value={api.template ?? 'custom'} onChange={(e) => useTemplate(e.target.value)}>
-          {API_TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-        </select>
-        <small className="muted">{tpl.hint}</small>
-      </label>
-      <label className="field">
-        <span>API address</span>
-        <input value={editing.url ?? ''} placeholder="https://api.example.com/search?q={query}" onChange={(e) => setEditing((p) => ({ ...p, url: e.target.value }))} />
-        <small className="muted">Put <code>{'{query}'}</code> where the search words go.</small>
-      </label>
-      <label className="field">
-        <span><KeyRound size={13} className="inline-icon" /> API key</span>
-        <input type="password" autoComplete="new-password" value={editing.secret ?? ''}
-          placeholder={api.has_key ? '•••••••• key saved — leave empty to keep it' : 'Paste your API key'}
-          onChange={(e) => setEditing((p) => ({ ...p, secret: e.target.value }))} />
-        <small className="muted">Stored on the server only. It is never shown again in the app.</small>
-      </label>
-      <label className="field">
-        <span>Search words</span>
-        <input value={editing.query ?? ''} placeholder="Leave empty to use your offerings — or e.g. VR lab tender, drone survey"
-          onChange={(e) => setEditing((p) => ({ ...p, query: e.target.value }))} />
-        <small className="muted">Comma = separate searches (up to 5 per check).</small>
-      </label>
-      <div className="form-grid">
-        <label className="field">
-          <span>Where the key goes</span>
-          <select value={api.auth ?? 'header'} onChange={(e) => setApi('auth', e.target.value)}>
-            <option value="header">In a header</option>
-            <option value="bearer">Authorization: Bearer</option>
-            <option value="query">In the address (?name=key)</option>
-            <option value="none">No key needed</option>
-          </select>
-        </label>
-        {['header', 'query'].includes(api.auth ?? 'header') && (
-          <label className="field">
-            <span>{(api.auth ?? 'header') === 'header' ? 'Header name' : 'Parameter name'}</span>
-            <input value={api.auth_name ?? ''} placeholder={(api.auth ?? 'header') === 'header' ? 'X-API-Key' : 'api_key'} onChange={(e) => setApi('auth_name', e.target.value)} />
-          </label>
-        )}
-        <label className="field">
-          <span>Check every (hours)</span>
-          <input type="number" min={1} max={168} value={api.every_hours ?? 3} onChange={(e) => setApi('every_hours', Number(e.target.value) || 3)} />
-        </label>
-      </div>
-
-      <label className="check" style={{ margin: '4px 0 10px' }}>
-        <input type="checkbox" checked={!!api.trust_all} onChange={(e) => setApi('trust_all', e.target.checked)} />
-        <span>Every result is a real enquiry for us — add all of them (no match filter). Use for your own enquiry inboxes like IndiaMART.</span>
-      </label>
-      <button type="button" className="link-btn" onClick={() => setAdv((v) => !v)}>
-        <ChevronDown size={14} className="inline-icon" /> Advanced (found automatically — change only if the test shows wrong fields)
-      </button>
-      {adv && (
-        <div className="form-grid" style={{ marginTop: 10 }}>
-          <label className="field"><span>Method</span>
-            <select value={api.method ?? 'GET'} onChange={(e) => setApi('method', e.target.value)}><option>GET</option><option>POST</option></select>
-          </label>
-          <label className="field"><span>List of results is at</span><input value={api.items_path ?? ''} placeholder="e.g. articles or data.items" onChange={(e) => setApi('items_path', e.target.value)} /></label>
-          <label className="field"><span>Title field</span><input value={api.map?.title ?? ''} placeholder="auto" onChange={(e) => setMap('title', e.target.value)} /></label>
-          <label className="field"><span>Link field</span><input value={api.map?.url ?? ''} placeholder="auto" onChange={(e) => setMap('url', e.target.value)} /></label>
-          <label className="field"><span>Description field</span><input value={api.map?.summary ?? ''} placeholder="auto" onChange={(e) => setMap('summary', e.target.value)} /></label>
-          <label className="field"><span>Date field</span><input value={api.map?.date ?? ''} placeholder="auto" onChange={(e) => setMap('date', e.target.value)} /></label>
-          <label className="field"><span>Budget / value field</span><input value={api.map?.budget ?? ''} placeholder="auto" onChange={(e) => setMap('budget', e.target.value)} /></label>
-          <label className="field"><span>Contact email field</span><input value={api.map?.email ?? ''} placeholder="auto" onChange={(e) => setMap('email', e.target.value)} /></label>
-          <label className="field"><span>Contact phone field</span><input value={api.map?.phone ?? ''} placeholder="auto" onChange={(e) => setMap('phone', e.target.value)} /></label>
-          <label className="field"><span>Link template (if items have no link)</span><input value={api.url_template ?? ''} placeholder="https://site.com/item/{id}" onChange={(e) => setApi('url_template', e.target.value)} /></label>
-          {(api.method ?? 'GET') === 'POST' && (
-            <label className="field" style={{ gridColumn: '1 / -1' }}><span>POST body (JSON)</span>
-              <textarea rows={3} value={api.body ?? ''} placeholder='{"keyword": "{query}"}' onChange={(e) => setApi('body', e.target.value)} />
-            </label>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Sources({ offerings }) {
-  const [rows, setRows] = useState([]);
-  const [editing, setEditing] = useState(null);
-  const [testing, setTesting] = useState(null);
-  const [error, setError] = useState('');
-  const [autoOn, setAutoOn] = useState(true);
-  const [syncing, setSyncing] = useState(false);
-  const [syncMsg, setSyncMsg] = useState('');
-  const [showOwn, setShowOwn] = useState(false);
-
-  const load = async () => {
-    const { data, error } = await supabase.from('opportunity_sources').select('*').order('created_at');
-    if (error) setError(error.message);
-    setRows(data ?? []);
-  };
-
-  // build the automatic searches from Offerings (also happens on every finder run)
-  const sync = async (quiet) => {
-    setSyncing(true);
-    try {
-      const r = await invoke('finder', { action: 'sync' });
-      if (!quiet) setSyncMsg(`Automatic sources up to date: ${r.total} searches (${r.added} added, ${r.removed} removed).`);
-    } catch (err) {
-      if (!quiet) setSyncMsg(`Could not update: ${err.message}`);
-    } finally {
-      setSyncing(false);
-      load();
-    }
-  };
-
-  useEffect(() => {
-    (async () => {
-      const { data } = await supabase.from('bot_settings').select('auto_sources').eq('id', 1).maybeSingle();
-      const on = data?.auto_sources ?? true;
-      setAutoOn(on);
-      await load();
-      // first visit: create the automatic sources right away
-      const { count } = await supabase.from('opportunity_sources').select('id', { count: 'exact', head: true }).eq('auto', true);
-      if (on && !count) sync(true);
-    })();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const toggleAuto = async () => {
-    const next = !autoOn;
-    setAutoOn(next);
-    await supabase.from('bot_settings').update({ auto_sources: next }).eq('id', 1);
-    sync();
-  };
-
-  // "Add any platform": paste an address, the finder works out how to read it
-  const [probe, setProbe] = useState({ url: '', loading: false, result: null, error: '' });
-  const [stateCode, setStateCode] = useState('');
-  const check = async (e) => {
-    e?.preventDefault();
-    let url = probe.url.trim();
-    if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`;
-    setProbe((p) => ({ ...p, url, loading: true, result: null, error: '' }));
-    try {
-      const r = await invoke('finder', { action: 'detect', url });
-      setProbe((p) => ({ ...p, loading: false, result: r }));
-    } catch (err) {
-      setProbe((p) => ({ ...p, loading: false, error: err.message }));
-    }
-  };
-  const addDetected = async () => {
-    const r = probe.result;
-    if (r.kind === 'api') {
-      setEditing({ kind: 'api', active: true, name: r.name, url: r.url, api: { template: 'custom', method: 'GET', auth: r.needs_key ? 'header' : 'none', auth_name: 'X-API-Key', every_hours: 3 } });
-      return;
-    }
-    if (rows.some((x) => x.url === r.url)) { setError('This address is already one of your sources.'); return; }
-    const { data, error: e } = await supabase.from('opportunity_sources')
-      .insert({ name: r.name, kind: r.kind, url: r.url, follow: false, preset: r.kind === 'webpage' ? 'any' : null, active: true }).select().single();
-    if (e) return setError(e.message);
-    setProbe({ url: '', loading: false, result: null, error: '' });
-    await load();
-    test(data);
-  };
-  const connectState = () => {
-    const st = STATE_PORTALS.find((x) => x.code === stateCode);
-    if (st) connect({ preset: `state-${st.code}`, name: `${st.name} — state tenders`, kind: 'webpage', url: st.url, follow: false });
-  };
-
-  const connect = async (p) => {
-    if (p.preset === 'any') { setEditing({ kind: 'webpage', active: true, follow: false, name: '' }); return; }
-    if (p.preset === 'api') { setEditing({ kind: 'api', active: true, name: '', url: 'https://', api: { template: 'custom', method: 'GET', auth: 'header', auth_name: 'X-API-Key', every_hours: 3 } }); return; }
-    const existing = rows.find((r) => r.preset === p.preset);
-    if (existing) { test(existing); return; }
-    const { data, error } = await supabase.from('opportunity_sources')
-      .insert({ name: p.name, kind: p.kind, url: p.url, follow: p.follow, preset: p.preset, active: true }).select().single();
-    if (error) return setError(error.message);
-    await load();
-    test(data);
-  };
-
-  const togglePause = async (src) => {
-    await supabase.from('opportunity_sources').update({ active: !src.active }).eq('id', src.id);
-    load();
-  };
-
-  const save = async (e) => {
-    e.preventDefault();
-    setError('');
-    const { id, created_at, last_fetched_at, last_found, last_error, secret, ...f } = editing;
-    if (f.kind !== 'freelancer' && !/^https?:\/\//.test(f.url ?? '')) return setError('Paste the address (starts with https://).');
-    if (f.kind === 'api' && !/^https:\/\/[^/]+\.[^/]+/.test(f.url ?? '')) return setError('Paste the full API address (starts with https://).');
-    if (f.kind === 'freelancer' && !f.query?.trim()) return setError('Add search words.');
-    if (f.kind === 'api' && !f.name?.trim()) f.name = API_TEMPLATES.find((t) => t.id === f.api?.template)?.name ?? 'API source';
-    if (f.kind === 'api' && !id) f.preset = 'api';
-    const res = id
-      ? await supabase.from('opportunity_sources').update(f).eq('id', id).select().single()
-      : await supabase.from('opportunity_sources').insert(f).select().single();
-    if (res.error) return setError(res.error.message);
-    if (f.kind === 'api' && secret?.trim()) {
-      try { await invoke('finder', { action: 'save_secret', source_id: res.data.id, secret: secret.trim() }); }
-      catch (err) { return setError(`Saved, but the key could not be stored: ${err.message}`); }
-    }
-    setEditing(null);
-    await load();
-    if (f.kind === 'api') test(res.data);
-  };
-
-  const test = async (src) => {
-    setTesting({ src, loading: true });
-    try {
-      const r = await invoke('finder', {
-        action: 'test', kind: src.kind, url: src.url, query: src.query, offering_id: src.offering_id, follow: src.follow,
-        api: src.api, source_id: src.id, secret: src.secret || undefined,
-      });
-      setTesting({ src, result: r });
-    } catch (err) {
-      setTesting({ src, error: err.message });
-    }
-  };
-
-  const remove = async (src) => {
-    if (!confirm(`Delete source "${src.name}"? Opportunities it already found are kept.`)) return;
-    await supabase.from('opportunity_sources').delete().eq('id', src.id);
-    load();
-  };
-
-  const offName = (id) => offerings.find((o) => o.id === id)?.name;
-  const opts = { offering_id: offerings.map((o) => ({ value: o.id, label: o.name })) };
-  const autoRows = rows.filter((r) => r.auto);
-  const ownRows = rows.filter((r) => !r.auto);
-  const connected = new Set(rows.filter((r) => r.preset && r.preset !== 'api' && r.preset !== 'any').map((r) => r.preset));
-  const byOffering = offerings
-    .map((o) => ({ o, list: autoRows.filter((r) => r.offering_id === o.id) }))
-    .filter((g) => g.list.length);
-
-  return (
-    <>
-      {error && !editing && <div className="error">{error}</div>}
-
-      <SaveButtonCard />
-
-      <div className="card add-any">
-        <h2 className="card-title"><Globe size={16} className="inline-icon" /> Add any platform</h2>
-        <p className="small muted" style={{ marginTop: -6 }}>
-          Paste the address of any page that lists requirements, tenders, projects or news: a portal, a directory, a blog, an RSS feed or an API.
-          The app checks how to read it and shows what it finds before you add it.
-        </p>
-        <form className="add-any-row" onSubmit={check}>
-          <input value={probe.url} placeholder="e.g. https://etender.up.nic.in/nicgep/app" onChange={(e) => setProbe((p) => ({ ...p, url: e.target.value }))} />
-          <button className="btn primary" disabled={probe.loading || !probe.url.trim()}>
-            <FlaskConical size={15} /> {probe.loading ? 'Checking…' : 'Check'}
-          </button>
-        </form>
-        {probe.error && <div className="error" style={{ marginTop: 10 }}>{probe.error}</div>}
-        {probe.result && (
-          <div className="probe-result">
-            {probe.result.error ? <div className="error">{probe.result.error}</div> : (
-              <>
-                <div>
-                  <span className="tag">{probe.result.kind === 'rss' ? 'News feed (RSS)' : probe.result.kind === 'api' ? 'API' : 'Web page list'}</span>{' '}
-                  <b>{probe.result.name}</b>
-                </div>
-                {probe.result.note && <div className="small muted">{probe.result.note}</div>}
-                {!probe.result.needs_key && (
-                  <div className="small">Found <b>{probe.result.total}</b> items · <b>{probe.result.matching}</b> match your offerings right now.</div>
-                )}
-                {probe.result.preview?.length > 0 && (
-                  <ul className="probe-list">
-                    {probe.result.preview.map((i) => <li key={i.url}><span className={`score ${scoreCls(i.score)}`}>{i.score}%</span> {i.title}</li>)}
-                  </ul>
-                )}
-                {!probe.result.preview?.length && probe.result.sample?.length > 0 && (
-                  <div className="small muted">Examples: {probe.result.sample.join(' · ')}</div>
-                )}
-                <div className="row">
-                  <button className="btn primary sm" onClick={addDetected}><Plus size={14} /> {probe.result.kind === 'api' ? 'Set up as API' : 'Add this platform'}</button>
-                  <span className="small muted">It will be checked every 3 hours with your other sources.</span>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <h2 className="card-title"><Plug size={16} className="inline-icon" /> Connect a platform</h2>
-        <p className="small muted" style={{ marginTop: -6 }}>One click. The finder checks connected platforms every 3 hours and only reads pages the site allows (robots.txt).</p>
-        <div className="platforms">
-          {PLATFORMS.map((p) => {
-            const on = connected.has(p.preset);
-            return (
-              <div key={p.preset} className={`platform ${on ? 'on' : ''}`}>
-                <div className="platform-head">
-                  {p.preset === 'any' ? <Globe size={18} /> : <Plug size={18} />}
-                  <b>{p.name}</b>
-                </div>
-                <p className="small muted">{p.blurb}</p>
-                <div className="chips">{p.tags.map((t) => <span key={t} className="chip static">{t}</span>)}</div>
-                <button className={`btn sm ${on ? '' : 'primary'}`} onClick={() => connect(p)}>
-                  {on ? <><CheckCircle2 size={14} /> Connected · Test</> : p.preset === 'any' ? <><Plus size={14} /> Add a page</> : <><Plug size={14} /> Connect</>}
-                </button>
-              </div>
-            );
-          })}
-          <div className="platform">
-            <div className="platform-head"><Plug size={18} /><b>State tender portals</b></div>
-            <p className="small muted">Latest tenders from your state's eProcurement portal. Connect as many states as you sell in.</p>
-            <select value={stateCode} onChange={(e) => setStateCode(e.target.value)}>
-              <option value="">Choose a state…</option>
-              {STATE_PORTALS.map((st) => (
-                <option key={st.code} value={st.code}>{st.name}{connected.has(`state-${st.code}`) ? ' ✓ connected' : ''}</option>
-              ))}
-            </select>
-            <button className="btn sm primary" onClick={connectState} disabled={!stateCode}>
-              {connected.has(`state-${stateCode}`) ? <><CheckCircle2 size={14} /> Connected · Test</> : <><Plug size={14} /> Connect</>}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="row" style={{ justifyContent: 'space-between' }}>
-          <div>
-            <h2 className="card-title" style={{ margin: 0 }}><Sparkles size={16} className="inline-icon" /> Automatic sources</h2>
-            <p className="small muted" style={{ margin: '4px 0 0' }}>
-              Built from your Offerings (category + Finder keywords): Bing News and Freelancer.com searches for each offering.
-              Updated by itself whenever offerings change. Checked every 3 hours.
-            </p>
-          </div>
-          <div className="row">
-            <label className="switch">
-              <input type="checkbox" checked={autoOn} onChange={toggleAuto} />
-              <span>{autoOn ? 'On' : 'Off'}</span>
-            </label>
-            <button className="btn sm" onClick={() => sync()} disabled={syncing || !autoOn}>
-              <RefreshCw size={14} className={syncing ? 'spin' : ''} /> {syncing ? 'Updating…' : 'Update from Offerings'}
-            </button>
-          </div>
-        </div>
-        {syncMsg && <div className="onotice" style={{ marginTop: 12, marginBottom: 0 }}>{syncMsg}</div>}
-        {autoOn && byOffering.length === 0 && !syncing && (
-          <p className="small muted">No automatic sources yet. Click <b>Update from Offerings</b>. Make sure your offerings are Active and have a category.</p>
-        )}
-        {byOffering.map(({ o, list }) => (
-          <div key={o.id} className="auto-group">
-            <div className="auto-head"><b>{o.name}</b><span className="small muted">{list.filter((x) => x.active).length} of {list.length} active</span></div>
-            {list.map((s) => (
-              <div key={s.id} className={`auto-row ${s.active ? '' : 'paused'}`}>
-                <span className="tag muted-tag">{s.kind === 'freelancer' ? 'Freelancer' : 'News'}</span>
-                <span className="auto-name ellipsis" title={s.name}>{s.kind === 'freelancer' ? s.query : s.name.split(' · ').slice(2).join(' · ')}</span>
-                <span className={`small ${s.last_error ? 'danger-text' : 'muted'}`} title={s.last_error || ''}>
-                  {s.last_error ? 'Problem' : s.last_fetched_at ? `${s.last_found ?? 0} new · ${timeAgo(s.last_fetched_at)}` : 'Not checked yet'}
-                </span>
-                <button className="icon-btn" title="Test" onClick={() => test(s)}><FlaskConical size={14} /></button>
-                <button className="icon-btn" title={s.active ? 'Pause' : 'Resume'} onClick={() => togglePause(s)}>{s.active ? <Pause size={14} /> : <Play size={14} />}</button>
-              </div>
-            ))}
-          </div>
-        ))}
-        <p className="small muted" style={{ marginBottom: 0 }}>
-          Want more searches? Add words in <b>Offerings → Finder keywords</b> (e.g. "smart class, atal tinkering") — they become new sources automatically.
-        </p>
-      </div>
-
-      <div className="row" style={{ justifyContent: 'space-between', margin: '22px 0 12px' }}>
-        <h2 className="card-title" style={{ margin: 0 }}>Connected platforms & your own sources</h2>
-        <button className="btn primary" onClick={() => setEditing({ kind: 'rss', active: true })}><Plus size={16} /> Add source</button>
-      </div>
-      {ownRows.length === 0 && <p className="small muted">None yet. Add a Google Alert or any RSS feed if you want to watch something specific.</p>}
-
-      <div className="grid-cards">
-        {ownRows.map((s) => (
-          <div key={s.id} className="card item-card">
-            <div className="item-top">
-              <span className="tag">{s.kind === 'api' ? 'API' : s.kind === 'freelancer' ? 'Freelancer.com' : s.kind === 'webpage' ? (s.preset && s.preset !== 'any' ? 'Platform' : 'Website page') : 'Google Alert / RSS'}</span>
-              {s.kind === 'api' && <span className={`tag ${s.api?.has_key || s.api?.auth === 'none' ? 'green-tag' : 'warn-tag'}`}>{s.api?.auth === 'none' ? 'No key needed' : s.api?.has_key ? 'Key saved' : 'Key missing'}</span>}
-              {s.follow && <span className="tag muted-tag">Reads item pages</span>}
-              {!s.active && <span className="tag muted-tag">Paused</span>}
-            </div>
-            <h3>{s.name}</h3>
-            <p className="small muted ellipsis" title={s.url || s.query}>{s.kind === 'freelancer' ? `Search: ${s.query}` : s.kind === 'api' ? `${(s.url ?? '').split('?')[0]}${s.query ? ` · ${s.query}` : ''}` : s.url}</p>
-            {offName(s.offering_id) && <p className="small muted">About: {offName(s.offering_id)}</p>}
-            <p className="small">
-              {s.last_fetched_at ? <>Checked {timeAgo(s.last_fetched_at)} · {s.last_found ?? 0} new</> : <span className="muted">Not checked yet</span>}
-            </p>
-            {s.last_error && <p className="small danger-text">Problem: {s.last_error}</p>}
-            <div className="card-actions">
-              <button className="btn ghost sm" onClick={() => test(s)}><FlaskConical size={14} /> Test</button>
-              <button className="btn ghost sm" onClick={() => setEditing({ ...s })}><Pencil size={14} /> Edit</button>
-              <button className="btn ghost sm danger" onClick={() => remove(s)}><Trash2 size={14} /> Delete</button>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <button className="link-btn" style={{ marginTop: 14 }} onClick={() => setShowOwn((v) => !v)}>
-        <ChevronDown size={14} className="inline-icon" /> {showOwn ? 'Hide' : 'How to add'} a Google Alert as your own source
-      </button>
-      {showOwn && <div className="card" style={{ marginTop: 10 }}>
-        <h2 className="card-title"><Info size={16} className="inline-icon" /> Add Google Alerts (free, 2 minutes each)</h2>
-        <ol className="steps">
-          <li>Open <a className="link" href="https://www.google.com/alerts" target="_blank" rel="noreferrer">google.com/alerts</a> and sign in with your Google account.</li>
-          <li>Type one search from the list below, then click <b>Show options</b>.</li>
-          <li>Set <b>How often: As-it-happens</b>, <b>Region: India</b> (or any), and <b>Deliver to: RSS feed</b>. Click <b>Create alert</b>.</li>
-          <li>Right-click the grey RSS icon next to the alert, <b>Copy link address</b>, and add it here with <b>Add source</b>.</li>
-        </ol>
-        <div className="ideas">
-          {ALERT_IDEAS.map((g) => (
-            <div key={g.offering}>
-              <b className="small">{g.offering}</b>
-              <div className="chips" style={{ marginTop: 6 }}>
-                {g.terms.map((t) => <CopyChip key={t} text={t} />)}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>}
-
-      {editing && (
-        <Modal wide={editing.kind === 'api'} title={editing.kind === 'api' ? (editing.id ? 'Edit API' : 'Connect an API') : editing.id ? 'Edit source' : 'Add source'} onClose={() => setEditing(null)}
-          footer={<>
-            <button className="btn ghost" type="button" onClick={() => setEditing(null)}>Cancel</button>
-            <button className="btn primary" form="source-form">Save</button>
-          </>}>
-          <form id="source-form" onSubmit={save}>
-            {sourceFields
-              .filter((f) => !(f.key === 'url' && ['freelancer', 'api'].includes(editing.kind)) && !(f.key === 'query' && editing.kind !== 'freelancer')
-                && !(f.key === 'follow' && editing.kind !== 'webpage'))
-              .map((f) => (
-                <Field key={f.key} field={f} value={editing[f.key]} options={opts[f.key]}
-                  onChange={(k, v) => setEditing((p) => ({ ...p, [k]: v }))} />
-              ))}
-            {editing.kind === 'api' && <ApiForm editing={editing} setEditing={setEditing} />}
-            {error && <div className="error">{error}</div>}
-          </form>
-          {editing.kind === 'api' && (
-            <button type="button" className="btn sm" style={{ marginTop: 4 }} onClick={() => test({ ...editing, name: editing.name || 'API' })}>
-              <FlaskConical size={14} /> Test before saving
-            </button>
-          )}
-        </Modal>
-      )}
-
-      {testing && (
-        <Modal wide title={`Test: ${testing.src.name}`} onClose={() => setTesting(null)}>
-          {testing.loading && <p className="muted">Checking the source…</p>}
-          {testing.error && <div className="error">{testing.error}</div>}
-          {testing.result && (
-            <>
-              <p>Found <b>{testing.result.total}</b> items; <b>{testing.result.matching}</b> match your offerings well enough to show.</p>
-              <ul className="list">
-                {testing.result.preview.map((p) => (
-                  <li key={p.url}>
-                    <div><a className="link" href={p.url} target="_blank" rel="noreferrer">{p.title}</a><div className="small muted">{p.matched.join(', ') || 'no offering words'}</div></div>
-                    <span className={`score ${scoreCls(p.score)}`}>{p.score}%</span>
-                  </li>
-                ))}
-              </ul>
-              {testing.result.detected && (
-                <p className="small muted">
-                  Read the list at <code>{testing.result.detected.items_path || '(top level)'}</code> ({testing.result.detected.total} results) · title: <code>{testing.result.detected.map.title || '—'}</code> · link: <code>{testing.result.detected.map.url || 'template'}</code> · description: <code>{testing.result.detected.map.summary || '—'}</code> · date: <code>{testing.result.detected.map.date || '—'}</code>
-                </p>
-              )}
-              {testing.result.unmatched?.length > 0 && (
-                <p className="small muted">Results came in but none matched your offerings yet, e.g.: {testing.result.unmatched.slice(0, 3).map((t) => `"${t}"`).join(', ')}. Try more specific search words.</p>
-              )}
-              {testing.result.total === 0 && <p className="small muted">Nothing came back right now. For Google Alerts, new results appear only after the alert is created; for APIs, try other search words.</p>}
-            </>
-          )}
-        </Modal>
-      )}
-    </>
-  );
-}
-
-function CopyChip({ text }) {
-  const [ok, setOk] = useState(false);
-  return (
-    <button type="button" className={`chip ${ok ? 'on' : ''}`} title="Copy"
-      onClick={async () => { try { await navigator.clipboard.writeText(text); setOk(true); setTimeout(() => setOk(false), 1200); } catch { /* blocked */ } }}>
-      {ok ? 'Copied' : text}
-    </button>
-  );
-}
-
 // ───────────── Page ─────────────
 export default function Opportunities() {
   const [tab, setTab] = useState('new');
@@ -700,11 +158,11 @@ export default function Opportunities() {
   const [selected, setSelected] = useState(() => new Set());
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [contactOnly, setContactOnly] = useState(true);
 
   const flash = (t) => { setNotice(t); setTimeout(() => setNotice(''), 5000); };
 
   const load = async () => {
-    if (tab === 'sources') return;
     setLoading(true);
     const { data, error } = await tabQuery(supabase.from('opportunities').select('*'), tab)
       .order(tab === 'new' ? 'match_score' : tab === 'bot' ? 'bot_last_at' : 'created_at', { ascending: false }).order('created_at', { ascending: false }).limit(200);
@@ -719,7 +177,10 @@ export default function Opportunities() {
 
   useEffect(() => {
     supabase.from('offerings').select('id, name, description, category').order('created_at').then(({ data }) => setOfferings(data ?? []));
-    supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle().then(({ data }) => setSettings(data ?? {}));
+    supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle().then(({ data }) => {
+      setSettings(data ?? {});
+      setContactOnly(data?.require_contact !== false);
+    });
   }, []);
   useEffect(() => { load(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -744,7 +205,8 @@ export default function Opportunities() {
     try {
       const r = await invoke('finder', { action: 'run' });
       const errs = (r.report ?? []).filter((x) => x.error);
-      flash(`Checked ${r.report?.length ?? 0} sources: ${r.added} new ${r.added === 1 ? 'opportunity' : 'opportunities'}.${errs.length ? ` ${errs.length} source(s) had a problem — see Sources.` : ''}`);
+      flash(`Checked ${r.report?.length ?? 0} sources: ${r.added} new ${r.added === 1 ? 'opportunity' : 'opportunities'} with contact details`
+        + `${r.no_contact ? ` (${r.no_contact} skipped: no email or phone)` : ''}.${errs.length ? ` ${errs.length} source(s) had a problem — see Sources.` : ''}`);
       if (tab !== 'new') setTab('new'); else load();
     } catch (err) {
       setError(`Could not run the finder: ${err.message}. Is the "finder" function deployed?`);
@@ -822,7 +284,12 @@ export default function Opportunities() {
     load();
   };
 
-  const shown = useMemo(() => rows.filter((o) => (!offFilter || o.offering_id === offFilter) && o.match_score >= minScore), [rows, offFilter, minScore]);
+  const hasContact = (o) => !!((o.contact_email ?? '').trim() || (o.contact_phone ?? '').trim());
+  const shown = useMemo(
+    () => rows.filter((o) => (!offFilter || o.offering_id === offFilter) && o.match_score >= minScore && (!contactOnly || hasContact(o))),
+    [rows, offFilter, minScore, contactOnly],
+  );
+  const hiddenNoContact = contactOnly ? rows.filter((o) => !hasContact(o)).length : 0;
 
   return (
     <div className="page">
@@ -855,70 +322,72 @@ export default function Opportunities() {
       </div>
 
       <div className="otabs">
-        {TABS.map((t) => (
+        {LIST_TABS.map((t) => (
           <button key={t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>
             {t.label}{counts[t.key] !== undefined ? ` (${counts[t.key]})` : ''}
           </button>
         ))}
+        <Link to="/sources" className="otab-link">Sources →</Link>
       </div>
 
       {notice && <div className="onotice">{notice}</div>}
       {error && <div className="error">{error}</div>}
 
-      {tab === 'sources' ? <Sources offerings={offerings} /> : (
-        <>
-          <div className="toolbar">
-            <select value={offFilter} onChange={(e) => setOffFilter(e.target.value)}>
-              <option value="">All offerings</option>
-              {offerings.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-            </select>
-            <select value={minScore} onChange={(e) => setMinScore(Number(e.target.value))}>
-              <option value={0}>Any match</option>
-              <option value={50}>50%+ match</option>
-              <option value={70}>70%+ match</option>
-            </select>
-            {shown.length > 0 && (
-              <label className="check select-all">
-                <input type="checkbox" checked={shown.length > 0 && shown.every((o) => selected.has(o.id))}
-                  onChange={(e) => setSelected(e.target.checked ? new Set(shown.map((o) => o.id)) : new Set())} />
-                <span>Select all ({shown.length})</span>
-              </label>
-            )}
-          </div>
-          {selected.size > 0 && (
-            <div className="bulk-bar">
-              <b>{selected.size} selected</b>
-              <button className="btn sm" onClick={() => setExporting(true)}><Download size={14} /> Download CSV</button>
-              <button className="btn sm danger" onClick={() => bulk('deleted')} disabled={deleting}><Trash2 size={14} /> {deleting ? 'Deleting…' : 'Delete'}</button>
-              {tab === 'new' && <button className="btn sm" onClick={() => bulk('dismissed')} disabled={deleting}><X size={14} /> Not relevant</button>}
-              <button className="btn sm ghost" onClick={() => setSelected(new Set())}>Clear</button>
-            </div>
-          )}
-          {loading ? <p className="muted">Loading…</p> : shown.length === 0 ? (
-            <div className="empty">
-              {tab === 'new'
-                ? <>No new opportunities yet. Add Google Alerts in <button className="link-btn" onClick={() => setTab('sources')}>Sources</button>, then click <b>Find now</b>.</>
-                : tab === 'bot' ? 'The bot is not talking with anyone right now. Turn on Autopilot in Bot knowledge.'
-                : tab === 'waste' ? 'Nothing in Waste. People who say no, or never reply, land here.'
-                : 'Nothing here.'}
-            </div>
-          ) : shown.map((o) => (
-            <OppCard key={o.id} o={o} settings={settings} offering={offerings.find((x) => x.id === o.offering_id)}
-              onWrite={openComposer} onContacted={markContacted} onDismiss={(x) => setStatus(x, 'dismissed')}
-              onRestore={(x) => setStatus(x, 'new')} onBlock={block} onNotWaste={notWaste}
-              selected={selected.has(o.id)} onSelect={toggle} />
-          ))}
-        </>
+      <div className="toolbar">
+        <select value={offFilter} onChange={(e) => setOffFilter(e.target.value)}>
+          <option value="">All offerings</option>
+          {offerings.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+        </select>
+        <select value={minScore} onChange={(e) => setMinScore(Number(e.target.value))}>
+          <option value={0}>Any match</option>
+          <option value={50}>50%+ match</option>
+          <option value={70}>70%+ match</option>
+        </select>
+        <label className="check contact-only" title="Hide opportunities that have no email and no phone number">
+          <input type="checkbox" checked={contactOnly} onChange={(e) => setContactOnly(e.target.checked)} />
+          <span><AtSign size={13} className="inline-icon" /> Only with email or phone{hiddenNoContact ? ` (${hiddenNoContact} hidden)` : ''}</span>
+        </label>
+        {shown.length > 0 && (
+          <label className="check select-all">
+            <input type="checkbox" checked={shown.length > 0 && shown.every((o) => selected.has(o.id))}
+              onChange={(e) => setSelected(e.target.checked ? new Set(shown.map((o) => o.id)) : new Set())} />
+            <span>Select all ({shown.length})</span>
+          </label>
+        )}
+      </div>
+      {selected.size > 0 && (
+        <div className="bulk-bar">
+          <b>{selected.size} selected</b>
+          <button className="btn sm" onClick={() => setExporting(true)}><Download size={14} /> Download CSV</button>
+          <button className="btn sm danger" onClick={() => bulk('deleted')} disabled={deleting}><Trash2 size={14} /> {deleting ? 'Deleting…' : 'Delete'}</button>
+          {tab === 'new' && <button className="btn sm" onClick={() => bulk('dismissed')} disabled={deleting}><X size={14} /> Not relevant</button>}
+          <button className="btn sm ghost" onClick={() => setSelected(new Set())}>Clear</button>
+        </div>
       )}
+      {loading ? <p className="muted">Loading…</p> : shown.length === 0 ? (
+        <div className="empty">
+          {tab === 'new'
+            ? <>No new opportunities{contactOnly && hiddenNoContact ? ' with contact details' : ''} yet. Set up <Link className="link" to="/setup">Get started</Link> or add <Link className="link" to="/sources">Sources</Link>, then click <b>Find now</b>.</>
+            : tab === 'bot' ? 'The bot is not talking with anyone right now. Turn on Autopilot in Bot knowledge.'
+            : tab === 'waste' ? 'Nothing in Waste. People who say no, or never reply, land here.'
+            : 'Nothing here.'}
+        </div>
+      ) : shown.map((o) => (
+        <OppCard key={o.id} o={o} settings={settings} offering={offerings.find((x) => x.id === o.offering_id)}
+          onWrite={openComposer} onContacted={markContacted} onDismiss={(x) => setStatus(x, 'dismissed')}
+          onRestore={(x) => setStatus(x, 'new')} onBlock={block} onNotWaste={notWaste}
+          selected={selected.has(o.id)} onSelect={toggle} />
+      ))}
+
 
       {exporting && (
         <OpportunityExport
-          tab={tab === 'sources' ? 'new' : tab}
-          offeringId={tab === 'sources' ? '' : offFilter}
-          offeringName={tab === 'sources' ? '' : offerings.find((x) => x.id === offFilter)?.name}
-          minScore={tab === 'sources' ? 0 : minScore}
+          tab={tab}
+          offeringId={offFilter}
+          offeringName={offerings.find((x) => x.id === offFilter)?.name}
+          minScore={minScore}
           selectedIds={[...selected]}
-          shownCount={tab === 'sources' ? counts.new ?? 0 : shown.length}
+          shownCount={shown.length}
           context={{ offerings, settings, yourName: readName() }}
           onClose={() => setExporting(false)}
           onDone={(n) => { setExporting(false); flash(`Downloaded ${n} ${n === 1 ? 'opportunity' : 'opportunities'} as CSV.`); }}

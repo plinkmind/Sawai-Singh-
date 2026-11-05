@@ -268,3 +268,104 @@ export async function checkEmail(email: string, o: { hunterKey?: string | null; 
   if (!(await hasMx(host))) return "invalid";
   return o.trusted ? "domain_ok" : "risky";
 }
+
+// ───────────── OpenStreetMap: real organisations, free, no API key ─────────────
+// OpenStreetMap is a public map anyone can use (data © OpenStreetMap contributors, ODbL licence).
+// Many schools, hospitals, hotels and offices there list their phone, email and website.
+// 1. Nominatim turns the city into an area   2. Overpass lists every matching place inside it.
+
+const OSM_UA = "PlinkMindSales/1.0 (+https://plinkmind.world)";
+
+// what people type → OpenStreetMap tags. Add rows here to support more kinds of organisations.
+export const OSM_KINDS: { label: string; words: RegExp; tags: string[] }[] = [
+  { label: "Schools", words: /\b(schools?|cbse|icse|k-?12|pre-?school|play ?school|kindergarten)\b/i, tags: ['"amenity"="school"', '"amenity"="kindergarten"'] },
+  { label: "Colleges & universities", words: /\b(colleges?|universit(y|ies)|institutes?|polytechnic|engineering|medical college|nursing)\b/i, tags: ['"amenity"="college"', '"amenity"="university"'] },
+  { label: "Coaching & training centres", words: /\b(coaching|tuition|training (centre|center)s?|academ(y|ies)|skill)\b/i, tags: ['"amenity"="training"', '"office"="educational_institution"', '"amenity"="prep_school"'] },
+  { label: "Hospitals", words: /\b(hospitals?|multi-?speciality|healthcare|medical)\b/i, tags: ['"amenity"="hospital"'] },
+  { label: "Clinics", words: /\b(clinics?|diagnostic|dental|physiotherapy|nursing homes?)\b/i, tags: ['"amenity"="clinic"', '"healthcare"="clinic"', '"amenity"="dentist"'] },
+  { label: "Real estate", words: /\b(real ?estate|builders?|developers?|property|properties|realtors?|estate agents?)\b/i, tags: ['"office"="estate_agent"', '"office"="property_management"', '"craft"="builder"'] },
+  { label: "Architects & interiors", words: /\b(architects?|interiors?|interior designers?)\b/i, tags: ['"office"="architect"', '"shop"="interior_decoration"'] },
+  { label: "Hotels & resorts", words: /\b(hotels?|resorts?|hospitality)\b/i, tags: ['"tourism"="hotel"', '"leisure"="resort"'] },
+  { label: "Museums & attractions", words: /\b(museums?|galler(y|ies)|attractions?|science (centre|center)s?|planetarium)\b/i, tags: ['"tourism"="museum"', '"tourism"="gallery"', '"tourism"="attraction"'] },
+  { label: "Malls & showrooms", words: /\b(malls?|showrooms?|retail|car dealers?)\b/i, tags: ['"shop"="mall"', '"shop"="car"', '"shop"="department_store"'] },
+  { label: "Event venues", words: /\b(events?|exhibitions?|convention|banquet|venues?)\b/i, tags: ['"amenity"="events_venue"', '"amenity"="conference_centre"', '"amenity"="exhibition_centre"'] },
+  // "companies" alone is too broad for the map (it would list every office), so only factories / industry are searched here
+  { label: "Factories & industry", words: /\b(manufactur\w*|industr(y|ies|ial)|factor(y|ies))\b/i, tags: ['"man_made"="works"', '"industrial"~"."'] },
+  { label: "Government offices", words: /\b(government|govt|municipal|department|ministry|district office)\b/i, tags: ['"office"="government"', '"amenity"="townhall"'] },
+  { label: "NGOs", words: /\b(ngos?|non-?profits?|foundations?|charit(y|ies)|trusts?)\b/i, tags: ['"office"="ngo"', '"office"="foundation"', '"office"="charity"'] },
+];
+
+/** Which kinds of places a search like "CBSE schools" means. Empty when nothing matches. */
+export const osmKindsFor = (query: string) => OSM_KINDS.filter((k) => k.words.test(query ?? ""));
+
+export type OsmOrg = {
+  id: string; name: string; website: string | null; email: string | null; phone: string | null; city: string | null; kind: string;
+};
+
+async function cityArea(city: string): Promise<{ south: number; west: number; north: number; east: number; name: string }> {
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(city)}`;
+  const res = await fetch(url, { headers: { "User-Agent": OSM_UA, "Accept-Language": "en" }, signal: AbortSignal.timeout(15000) });
+  const j = await res.json().catch(() => []);
+  const hit = Array.isArray(j) ? j[0] : null;
+  if (!res.ok || !hit?.boundingbox) throw new Error(`OpenStreetMap could not find the city "${city}". Check the spelling.`);
+  let [south, north, west, east] = hit.boundingbox.map(Number);
+  // very large areas (a whole state) are slow: keep a box of at most ~60 km around the centre
+  const lat = Number(hit.lat), lon = Number(hit.lon);
+  if (north - south > 0.6) { south = lat - 0.3; north = lat + 0.3; }
+  if (east - west > 0.6) { west = lon - 0.3; east = lon + 0.3; }
+  return { south, west, north, east, name: String(hit.display_name ?? city).split(",")[0] };
+}
+
+const pickTag = (t: Record<string, string>, ...keys: string[]) => keys.map((k) => t[k]).find((v) => v && String(v).trim()) ?? null;
+
+export async function osmPlaces(query: string, city: string, max: number): Promise<OsmOrg[]> {
+  const kinds = osmKindsFor(query);
+  if (!kinds.length) {
+    throw new Error(`OpenStreetMap needs a kind of organisation in the search, e.g. ${OSM_KINDS.slice(0, 6).map((k) => k.label.toLowerCase()).join(", ")}.`);
+  }
+  if (!city?.trim()) throw new Error("Add a city for OpenStreetMap searches, e.g. Jaipur.");
+  const a = await cityArea(city.trim());
+  const bbox = `${a.south},${a.west},${a.north},${a.east}`;
+  const parts = kinds.flatMap((k) => k.tags.map((t) => `nwr[${t}]["name"](${bbox});`)).join("\n");
+  const ql = `[out:json][timeout:40];\n(\n${parts}\n);\nout tags center 1500;`;
+
+  let j: any = null;
+  // two public Overpass servers: try the second if the first is busy
+  for (const server of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    try {
+      const res = await fetch(server, {
+        method: "POST",
+        headers: { "User-Agent": OSM_UA, "content-type": "application/x-www-form-urlencoded" },
+        body: `data=${encodeURIComponent(ql)}`,
+        signal: AbortSignal.timeout(50000),
+      });
+      if (res.ok) { j = await res.json(); break; }
+    } catch { /* try the next server */ }
+  }
+  if (!j) throw new Error("OpenStreetMap is busy right now. The search will run again on the next check.");
+
+  const kindOf = (t: Record<string, string>) =>
+    kinds.find((k) => k.tags.some((tag) => { const [key, val] = tag.replaceAll('"', "").split("="); return t[key] === val; }))?.label ?? kinds[0].label;
+
+  const orgs: OsmOrg[] = (j.elements ?? []).map((e: any) => {
+    const t = e.tags ?? {};
+    let website = pickTag(t, "website", "contact:website", "url");
+    if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
+    const email = pickTag(t, "email", "contact:email")?.split(/[;,\s]+/)[0]?.toLowerCase() ?? null;
+    const phone = pickTag(t, "phone", "contact:phone", "contact:mobile", "mobile")?.split(/[;,]/)[0]?.trim() ?? null;
+    return { id: `${e.type}/${e.id}`, name: String(t.name).trim(), website, email, phone, city: t["addr:city"] ?? a.name, kind: kindOf(t) };
+  });
+  // most useful first: email, then phone, then a website we can read for contacts
+  const rank = (o: OsmOrg) => (o.email ? 4 : 0) + (o.phone ? 2 : 0) + (o.website ? 1 : 0);
+  const seen = new Set<string>();
+  // sort first, so when one organisation is on the map twice we keep the entry with the best contact details
+  return orgs
+    .filter((o) => o.name && rank(o) > 0)
+    .sort((x, y) => rank(y) - rank(x))
+    .filter((o) => { const k = o.name.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, max);
+}
+
+/** A contact we can actually use: a working email, or a phone number. */
+export const hasUsableContact = (r: { email?: string | null; email_status?: string | null; phone?: string | null }) =>
+  (!!r.email && r.email_status !== "invalid") || !!(r.phone && r.phone.replace(/\D/g, "").length >= 8);

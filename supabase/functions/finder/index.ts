@@ -7,6 +7,10 @@
 //   • connected platforms — public listing pages watched for new items: iDEX challenges, tender portals… (web.ts)
 //   • your own — Google Alerts / any RSS feed
 //   • APIs — any platform's JSON API with your API key (api.ts); keys are stored server-side only
+//   • organisations — Find clients searches: OpenStreetMap (free), Google Maps, Serper, Apollo (prospects.ts)
+//
+// Contact rule: when "Only keep opportunities with a contact" is on (bot_settings.require_contact, default on),
+// nothing is saved unless it has an email or a phone number. Checked before the AI check, so no AI quota is wasted.
 //
 // Deploy: supabase functions deploy finder --no-verify-jwt
 //         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts, prospects.ts)
@@ -28,7 +32,7 @@ import { fetchApi, type ApiConfig } from "./api.ts";
 import { parseFeed } from "./feeds.ts";
 import { aiCheck, extractBudget, extractDeadline, extractEmail, pdfLinks, readPdf } from "./smart.ts";
 import { loadAIConfig } from "./ai.ts";
-import { apolloEmail, apolloSearch, buildProspect, checkEmail, domainOf, googlePlaces, isSendable, type Prospect, serperPlaces } from "./prospects.ts";
+import { apolloEmail, apolloSearch, buildProspect, checkEmail, domainOf, googlePlaces, hasUsableContact, isSendable, osmPlaces, type Prospect, serperPlaces } from "./prospects.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -256,6 +260,38 @@ async function runProspectSearch(search: any) {
     await apollo.save();
     apolloUsed = apollo.start - apollo.left.credits;
     apolloLeft = apollo.left.credits;
+  } else if (provider === "osm") {
+    // OpenStreetMap: free, no key. Contacts come from the map listing or the organisation's own website.
+    const orgs = await osmPlaces(String(search.query ?? ""), String(search.city ?? ""), Math.min(60, Number(search.max_results) || 20) * 2);
+    found = orgs.length;
+    const ids = orgs.map((o) => `osm:${o.id}`);
+    const { data: known } = ids.length ? await db.from("opportunities").select("dedupe_key").in("dedupe_key", ids) : { data: [] };
+    const knownSet = new Set((known ?? []).map((k) => k.dedupe_key));
+    const todo = orgs.filter((o) => !knownSet.has(`osm:${o.id}`)).slice(0, Math.min(60, Number(search.max_results) || 20));
+    fresh = todo.length;
+    let siteReads = 0;
+    for (let i = 0; i < todo.length; i += 4) {
+      await Promise.all(todo.slice(i, i + 4).map(async (o) => {
+        let email = o.email;
+        let source: Prospect["email_source"] = email ? "website" : null;
+        let phone = o.phone;
+        let description = `${o.kind.replace(/s$/, "")} in ${o.city ?? search.city}.`;
+        // no email on the map → read their own website's contact page (max 15 per search)
+        if (!email && o.website && siteReads < 15) {
+          siteReads++;
+          const p = await buildProspect({ place_id: "", website: o.website }, { hunterKey, hunterLeft: hunter.left }).catch(() => null);
+          if (p?.email) { email = p.email; source = p.email_source; }
+          phone = phone || p?.phone || null;
+          if (p?.description) description = p.description;
+        }
+        // published on the map or on their own site = public business contact
+        const status = email ? await checkEmail(email, { hunterKey, hunterLeft: hunter.left, trusted: true }) : null;
+        results.push({
+          place_id: "", website: o.website ?? "", domain: o.website ? domainOf(o.website) : (email?.split("@")[1] ?? ""), name: o.name, description,
+          email, email_source: source, email_status: status, phone, dedupe: `osm:${o.id}`,
+        });
+      }));
+    }
   } else {
     let places;
     if (provider === "serper") {
@@ -282,13 +318,19 @@ async function runProspectSearch(search: any) {
   }
   await hunter.save();
 
+  // the contact rule: organisations without a working email or a phone number are not saved
+  const requireContact = settings?.require_contact !== false;
+  const kept = requireContact ? results.filter(hasUsableContact) : results;
+  const noContact = results.length - kept.length;
+
+  const providerName = provider === "serper" ? "Maps (Serper)" : provider === "osm" ? "OpenStreetMap" : "Google Maps";
   const label = provider === "apollo"
     ? `Apollo · ${search.titles}${search.city ? ` · ${search.city}` : ""}`
-    : `${provider === "serper" ? "Maps (Serper)" : "Google Maps"} · ${search.query}${search.city ? ` · ${search.city}` : ""}`;
-  const rows = results.map((r) => prospectRow(r, {
+    : `${providerName} · ${search.query}${search.city ? ` · ${search.city}` : ""}`;
+  const rows = kept.map((r) => prospectRow(r, {
     label,
     title: `${r.name}${search.city ? ` — ${search.city}` : ""}`,
-    summary: [r.description, provider === "apollo" ? `Contact: ${r.contact_name ?? ""}${r.contact_title ? `, ${r.contact_title}` : ""}.` : `Found by searching "${text}".`, r.phone && `Phone (from their website): ${r.phone}`].filter(Boolean).join(" "),
+    summary: [r.description, provider === "apollo" ? `Contact: ${r.contact_name ?? ""}${r.contact_title ? `, ${r.contact_title}` : ""}.` : `Found by searching "${text}"${provider === "osm" ? " on OpenStreetMap" : ""}.`, r.phone && `Phone: ${r.phone}`].filter(Boolean).join(" "),
     offering_id: search.offering_id, auto: search.auto_email !== false, search_id: search.id, matched: String(search.query || search.titles || ""),
   }));
   let saved = 0;
@@ -298,12 +340,12 @@ async function runProspectSearch(search: any) {
     saved = data?.length ?? 0;
   }
   return {
-    found, new: fresh, saved, verified: results.filter((r) => isSendable(r.email_status)).length,
-    no_website: provider === "apollo" ? 0 : fresh - results.length,
+    found, new: fresh, saved, verified: kept.filter((r) => isSendable(r.email_status)).length, no_contact: noContact,
+    no_website: provider === "apollo" || provider === "osm" ? 0 : fresh - results.length,
     hunter_credits_used: Math.round((hunter.start - hunter.left.credits) * 10) / 10,
     hunter_credits_left: hunterKey ? Math.round(hunter.left.credits * 10) / 10 : null,
     apollo_credits_used: apolloUsed, apollo_credits_left: apolloLeft,
-    preview: results.slice(0, 10).map((r) => ({ name: r.name, website: r.website, email: r.email, email_status: r.email_status, email_source: r.email_source, phone: r.phone, contact: [r.contact_name, r.contact_title].filter(Boolean).join(", ") || null })),
+    preview: kept.slice(0, 10).map((r) => ({ name: r.name, website: r.website, email: r.email, email_status: r.email_status, email_source: r.email_source, phone: r.phone, contact: [r.contact_name, r.contact_title].filter(Boolean).join(", ") || null })),
   };
 }
 
@@ -360,7 +402,8 @@ async function importList(body: any) {
     }));
   }
   await hunter.save();
-  const rows = results.map((r) => prospectRow(r, {
+  const kept = settings?.require_contact !== false ? results.filter(hasUsableContact) : results;
+  const rows = kept.map((r) => prospectRow(r, {
     label, title: r.name, summary: `${r.description} Imported from "${String(body.label || "list")}".`.trim(),
     offering_id: body.offering_id || null, auto: body.auto_email !== false, search_id: null, matched: "imported list",
   }));
@@ -377,6 +420,7 @@ async function importList(body: any) {
     not_verified: results.filter((r) => r.email_status === "risky").length,
     invalid: results.filter((r) => r.email_status === "invalid").length,
     no_email: results.filter((r) => !r.email).length,
+    no_contact: results.length - kept.length,
   };
 }
 
@@ -536,6 +580,7 @@ async function loadBasics() {
     autoOn: s?.auto_sources ?? true,
     // when Autopilot is on, the bot decides who becomes a lead (only people who reply with interest)
     autoLeadScore: s?.autopilot_on ? 0 : s?.auto_lead_score ?? 70,
+    requireContact: s?.require_contact !== false,
     settings: s ?? {},
   };
 }
@@ -568,7 +613,7 @@ async function autoLeads(rows: any[], offerings: any[], threshold: number) {
 }
 
 async function run() {
-  const { offerings, minScore, autoOn, autoLeadScore, settings } = await loadBasics();
+  const { offerings, minScore, autoOn, autoLeadScore, requireContact, settings } = await loadBasics();
   budgetLeft.pdf = PDFS_PER_RUN;
   budgetLeft.ai = AI_CHECKS_PER_RUN;
   const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
@@ -577,12 +622,15 @@ async function run() {
   const { data: allSources } = await db.from("opportunity_sources").select("*").eq("active", true);
   // API sources can be checked less often, to stay inside the API plan's limits
   const sources = (allSources ?? []).filter((x) => {
+    // Freelancer.com never shows the client's email or phone: pointless when a contact is required
+    if (requireContact && x.kind === "freelancer") return false;
     const every = Number(x.kind === "api" ? x.api?.every_hours : 0) || 0;
     return !every || !x.last_fetched_at || Date.now() - new Date(x.last_fetched_at).getTime() >= every * 3600000 - 10 * 60000;
   });
   let added = 0;
   let leadsMade = 0;
-  const report: { source: string; found: number; saved: number; error?: string }[] = [];
+  let noContact = 0;
+  const report: { source: string; found: number; saved: number; no_contact?: number; error?: string }[] = [];
 
   // check up to 6 sources at the same time
   const list = sources ?? [];
@@ -590,7 +638,11 @@ async function run() {
     await Promise.all(list.slice(b, b + 6).map(async (src) => {
       try {
         const raw = await fetchSource(src, { offerings });
-        const items = score(raw, offerings, src.offering_id, minScore, !!src.api?.trust_all);
+        const scored = score(raw, offerings, src.offering_id, minScore, !!src.api?.trust_all);
+        // the contact rule: keep only matches with an email or a phone number
+        const items = requireContact ? scored.filter((i) => hasUsableContact({ email: i.contact_email, phone: i.contact_phone })) : scored;
+        const skipped = scored.length - items.length;
+        noContact += skipped;
         let saved = 0;
         if (items.length) {
           // only items not saved before get the extra work (deadline, budget, AI check)
@@ -667,7 +719,7 @@ async function run() {
         }
         added += saved;
         await db.from("opportunity_sources").update({ last_fetched_at: new Date().toISOString(), last_found: saved, last_error: null }).eq("id", src.id);
-        report.push({ source: src.name, found: items.length, saved });
+        report.push({ source: src.name, found: scored.length, saved, ...(skipped ? { no_contact: skipped } : {}) });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         await db.from("opportunity_sources").update({ last_fetched_at: new Date().toISOString(), last_error: msg.slice(0, 300) }).eq("id", src.id);
@@ -685,7 +737,15 @@ async function run() {
     });
   }
   const prospects = await dueProspectSearch().catch((e) => ({ error: String(e?.message ?? e) }));
-  return { added, leads: leadsMade, ai_dismissed: aiDismissed, ai_used: !!ai, report, sync, prospects };
+  // remembered for the Get started page: proves the schedule is running and shows what the last run did
+  await db.from("bot_settings").update({
+    finder_last_run: {
+      at: new Date().toISOString(), added, leads: leadsMade, no_contact: noContact, sources: report.length,
+      problems: report.filter((r) => r.error).length,
+      prospects: prospects && !("error" in prospects) ? (prospects as { saved?: number }).saved ?? 0 : 0,
+    },
+  }).eq("id", 1);
+  return { added, leads: leadsMade, no_contact: noContact, require_contact: requireContact, ai_dismissed: aiDismissed, ai_used: !!ai, report, sync, prospects };
 }
 
 Deno.serve(async (req) => {

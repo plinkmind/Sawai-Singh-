@@ -2,6 +2,8 @@
 
 **PlinkMind's sales & marketing app.** It finds people who need what PlinkMind sells, contacts them, talks with them through a chatbot, books calls and tracks every deal until it's won.
 
+**New here?** After installing (section 2), open **Get started** in the app: add your website, what you sell and your cities, and it starts finding real organisations with an email or phone number by itself. What changed in the latest update: [`UPDATE-BATCH2.md`](UPDATE-BATCH2.md).
+
 Runs on **free plans** (Supabase + Vercel or Netlify). AI is optional: everything works without it.
 
 ---
@@ -26,17 +28,19 @@ The sidebar is grouped the way a sale moves: **find → talk → close**, plus t
 
 | Section | Page | What it's for |
 |---|---|---|
-| **Overview** | **Dashboard** | Chats, leads, demos, revenue won, open pipeline, hot leads at a glance |
+| **Overview** | **Get started** | 5 steps that set everything to work, plus a live check that every automatic part is running |
+| | **Dashboard** | Chats, leads, demos, revenue won, open pipeline, hot leads at a glance |
 | | **Insights** | Funnel, where leads come from, A/B test winner, why deals were won or lost, weekly review |
 | **Prospecting** | **Opportunities** | Tenders and public posts that match your offerings, found every 3 hours and scored by match %. Email them, open the email in Gmail, or **download them as CSV** with email, phone and a Gmail link per contact |
-| | **Find clients** | Search "CBSE schools in Jaipur": real organisations from Google Maps / Serper / Apollo, with checked official emails |
+| | **Find clients** | Search "CBSE schools in Jaipur": real organisations from **OpenStreetMap (free, no key)**, Google Maps / Serper or Apollo, with checked official emails and phones |
+| | **Sources** | Everything the finder reads: automatic news and tender searches, ready-made platforms, your own sources, each with its status |
 | | **Outreach** | Ready-made message sequences for principals, coordinators and school groups, with a daily to-do |
 | **Sell** | **Inbox** | Every chat and email conversation, live. **Take over** from the bot any time |
 | | **Calls** | Calls booked by the chatbot or Autopilot, with video links and reminders |
 | | **Leads pipeline** | New → Qualified → Demo booked → Proposal → Won / Lost. Drag and drop, hot/warm/cold, proposals as PDF, CSV export |
 | **Setup** | **Offerings** | What you sell. The bot explains these and the finder searches for them |
 | | **Events** | Expos, demos and webinars the bot invites people to |
-| | **Bot knowledge** | Greeting, FAQs, contact details, Autopilot, AI model, Messenger / Instagram / WhatsApp |
+| | **Bot knowledge** | Tabs: Company · Chatbot (greeting, FAQs) · Email & calls · Autopilot · Channels (Messenger / Instagram / WhatsApp) |
 | | **Website widget** | One line of code that puts the chatbot on plinkmind.world |
 
 **Public pages (no login):** `/chat` (the chatbot), `/schools` (landing page), `/vr-lab-for-schools` (article).
@@ -44,13 +48,23 @@ The sidebar is grouped the way a sale moves: **find → talk → close**, plus t
 ### How the pieces work together
 
 ```
- Finder (every 3 h)  ──►  Opportunities  ──►  Autopilot emails good matches (≥ 50%)
- Find clients        ──┘        │                       │
-                                ▼                       ▼
-                     Download CSV / Gmail      Replies → chatbot books a call
-                                                        │
- Website chatbot  ──────────────────────────────►   Leads pipeline  ──►  Won
+ Get started (website + offerings + cities)
+        │ creates the searches
+        ▼
+ Every 3 hours:  Sources (news, tenders, platforms)  ─┐
+                 one Find clients search (OpenStreetMap…) ─┤  only results WITH an email or phone are kept
+                                                           ▼
+                                                    Opportunities ──► Autopilot emails the ones with an email
+                                                           │                   │
+                                                           ▼                   ▼
+                                               Download CSV / Gmail    Replies → bot books a call
+                                               (call the phone-only ones)      │
+ Website chatbot  ─────────────────────────────────────────────────────► Leads pipeline ──► Won
 ```
+
+**The contact rule:** with *Only keep results with a contact* on (the default), nothing is saved unless it has an email or a phone number. Switch it in **Get started → step 3** or **Bot knowledge → Company**.
+
+**What "automatic" can and can't reach:** public news, tender portals, RSS feeds, APIs you have keys for, OpenStreetMap, and organisations' own websites are read automatically. LinkedIn, Facebook and Instagram don't allow automatic reading, so for those use the **Save to PlinkMind** button while you browse, or import a Sales Navigator CSV on Find clients.
 
 ---
 
@@ -65,6 +79,7 @@ About an hour in total. Each step links to the detail below.
 - [ ] **App**: add your Supabase URL and key to `.env`, run it, and deploy it ([section 5](#5-run-locally--deploy))
 - [ ] **Content**: fill in Offerings, Bot knowledge and Events ([section 9](#9-before-going-live))
 - [ ] **Website**: paste the widget script on plinkmind.world (**Website widget** page)
+- [ ] **Get started**: open it in the app and do the 5 steps — this is what starts the automatic client finding
 
 ---
 
@@ -91,6 +106,7 @@ Supabase → **SQL Editor** → paste each file → **Run**. Always in this orde
 | 15 | `015_channels.sql` | Messenger, Instagram, WhatsApp, Google Calendar |
 | 16 | `016_client_finder.sql` | Find clients: verified organisations |
 | 17 | `017_more_sources.sql` | Serper Maps, Apollo decision makers, CSV import |
+| 18 | `018_contact_rule_setup.sql` | Contact rule, free OpenStreetMap searches, Get started page |
 
 ⚙️ **Schedule files:** run these *after* deploying the functions. First replace `YOUR-PROJECT-REF` (from your Supabase URL) and `YOUR-CRON-SECRET` (the same random text you save as the `CRON_SECRET` function secret) inside the file.
 
@@ -103,7 +119,7 @@ All four live in `supabase/functions/` and must have **Verify JWT turned off** (
 | Function | Files | Job |
 |---|---|---|
 | `chat` | `index.ts`, `bot.ts`, `ai.ts`, `extras.ts`, `channels.ts` | Website chatbot, Messenger / Instagram / WhatsApp, call booking |
-| `finder` | `index.ts`, `feeds.ts`, `match.ts`, `auto.ts`, `web.ts`, `api.ts`, `smart.ts`, `ai.ts`, `prospects.ts` | Finds and scores opportunities and organisations |
+| `finder` | `index.ts`, `feeds.ts`, `match.ts`, `auto.ts`, `web.ts`, `api.ts`, `smart.ts`, `ai.ts`, `prospects.ts` | Finds and scores opportunities and organisations (OpenStreetMap, Google Maps, Serper, Apollo), keeps only ones with a contact |
 | `notify` | `index.ts` | Emails through Brevo, call reminders, daily and weekly reports |
 | `autopilot` | `index.ts`, `brain.ts`, `ai.ts`, `extras.ts` | AI sales bot: emails, reads replies, books calls, sorts leads and Waste |
 
@@ -194,6 +210,7 @@ plinkmind-sales/
 │   ├── components/            ← sidebar layout, modal, alerts, settings panels, CSV dialog
 │   ├── pages/                 ← one file per sidebar page
 │   ├── finder/
+│   │   ├── setupPlan.js       ← Get started: offerings + cities → client searches
 │   │   ├── opportunityData.js ← Opportunities tabs, statuses, CSV columns
 │   │   ├── drafts.js          ← wording of the email for each opportunity
 │   │   └── platforms.js       ← ready-made sources (tender portals, APIs)
@@ -215,6 +232,8 @@ plinkmind-sales/
 | Outreach messages | `src/outreach/sequences.js` |
 | Landing page text and headline test | `src/marketing/schoolsContent.js` |
 | Sidebar pages and order | `src/components/Layout.jsx` → `NAV` |
+| Kinds of organisations OpenStreetMap searches (schools, hospitals…) | `supabase/functions/finder/prospects.ts` → `OSM_KINDS` (and the same words in `src/finder/setupPlan.js`) |
+| The "Is everything working?" checks | `src/pages/GetStarted.jsx` → `buildStatus` |
 
 ---
 
@@ -228,6 +247,7 @@ plinkmind-sales/
 | [`CLIENT-SOURCES.md`](CLIENT-SOURCES.md) | Every client source (Maps, Serper, Apollo, jobs, tenders, CSV import) and how to connect it |
 | [`SETUP-CHANNELS.md`](SETUP-CHANNELS.md) | Messenger, Instagram, WhatsApp, Google Calendar |
 | [`UPDATE-BATCH1.md`](UPDATE-BATCH1.md) | Tender PDFs, deadlines, AI double-check, proposals, daily / weekly emails |
+| [`UPDATE-BATCH2.md`](UPDATE-BATCH2.md) | Contact-only results, free OpenStreetMap client search, Get started, Sources page, Bot knowledge tabs |
 
 ---
 

@@ -1,7 +1,24 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Users, CalendarCheck, Trophy, TrendingUp, MessagesSquare, Flame } from 'lucide-react';
+import { Users, CalendarCheck, Trophy, TrendingUp, MessagesSquare, Flame, Rocket, ArrowRight } from 'lucide-react';
 import { supabase, STAGES, inr, fmtDateTime, stageLabel } from '../lib/supabase';
+
+// shown until Get started is finished
+function SetupBanner() {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    supabase.from('bot_settings').select('setup_done').eq('id', 1).maybeSingle()
+      .then(({ data }) => setShow(!!data && !data.setup_done));
+  }, []);
+  if (!show) return null;
+  return (
+    <Link to="/setup" className="setup-banner">
+      <Rocket size={20} />
+      <span><b>Set the app to work in 5 steps.</b> Add your website, what you sell and where, and it starts finding clients with an email or phone by itself.</span>
+      <span className="btn sm primary">Get started <ArrowRight size={14} /></span>
+    </Link>
+  );
+}
 
 function Stat({ icon: Icon, label, value, sub }) {
   return (
@@ -77,6 +94,7 @@ export default function Dashboard() {
           <p className="muted">How the chatbot and the team are converting website visitors.</p>
         </div>
       </div>
+      <SetupBanner />
 
       <div className="stats">
         <Stat icon={MessagesSquare} label="Chats (30 days)" value={convCount} />

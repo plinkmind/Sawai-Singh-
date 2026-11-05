@@ -2,7 +2,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, MessagesSquare, KanbanSquare, Send, TrendingUp, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
-  Radar, PhoneCall, Building2,
+  Radar, PhoneCall, Building2, Rocket, Rss,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import Logo from '../components/Logo';
@@ -11,12 +11,14 @@ import AlertToasts, { useAlerts } from './AlertToasts';
 // Sidebar, grouped by what you're doing. Add a page here and in App.jsx.
 const NAV = [
   { section: 'Overview', items: [
+    { to: '/setup', label: 'Get started', icon: Rocket, badge: 'setup' },
     { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
     { to: '/insights', label: 'Insights', icon: TrendingUp },
   ] },
   { section: 'Prospecting', items: [
     { to: '/opportunities', label: 'Opportunities', icon: Radar, badge: 'opps' },
     { to: '/find-clients', label: 'Find clients', icon: Building2 },
+    { to: '/sources', label: 'Sources', icon: Rss },
     { to: '/outreach', label: 'Outreach', icon: Send },
   ] },
   { section: 'Sell', items: [
@@ -33,7 +35,7 @@ const NAV = [
 ];
 
 export default function Layout({ session }) {
-  const [counts, setCounts] = useState({ inbox: 0, opps: 0, calls: 0 });
+  const [counts, setCounts] = useState({ inbox: 0, opps: 0, calls: 0, setup: 0 });
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const { toasts, dismiss } = useAlerts();
@@ -41,14 +43,15 @@ export default function Layout({ session }) {
   useEffect(() => {
     const load = async () => {
       const startOfTomorrow = new Date(); startOfTomorrow.setHours(24, 0, 0, 0);
-      const [inbox, opps, calls] = await Promise.all([
+      const [inbox, opps, calls, settings] = await Promise.all([
         supabase.from('conversations').select('id', { count: 'exact', head: true }).eq('unread', true).neq('status', 'closed'),
         supabase.from('opportunities').select('id', { count: 'exact', head: true }).eq('status', 'new'),
         // calls still to make today, plus any waiting for a time
         supabase.from('calls').select('id', { count: 'exact', head: true })
           .or(`status.eq.requested,and(status.eq.scheduled,scheduled_at.lt."${startOfTomorrow.toISOString()}")`),
+        supabase.from('bot_settings').select('setup_done').eq('id', 1).maybeSingle(),
       ]);
-      setCounts({ inbox: inbox.count ?? 0, opps: opps.count ?? 0, calls: calls.count ?? 0 });
+      setCounts({ inbox: inbox.count ?? 0, opps: opps.count ?? 0, calls: calls.count ?? 0, setup: settings.data && !settings.data.setup_done ? 1 : 0 });
     };
     load();
     const ch = supabase
@@ -81,7 +84,7 @@ export default function Layout({ session }) {
                   className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                   <Icon size={18} />
                   <span>{label}</span>
-                  {badge && counts[badge] > 0 && <span className={`nav-badge ${badge === 'opps' ? 'soft' : ''}`}>{counts[badge]}</span>}
+                  {badge && counts[badge] > 0 && <span className={`nav-badge ${badge === 'opps' ? 'soft' : ''}`}>{badge === 'setup' ? 'Start' : counts[badge]}</span>}
                 </NavLink>
               ))}
             </div>

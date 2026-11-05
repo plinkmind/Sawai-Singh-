@@ -5,20 +5,7 @@ import { supabase, timeAgo } from '../lib/supabase';
 import { invokeFn } from '../components/AutopilotSettings';
 import { SecretField } from '../components/ChannelsSettings';
 
-// Ready search ideas per offering category (who buys PlinkMind's offerings)
-const IDEAS = {
-  education: ['CBSE schools', 'international schools', 'ICSE schools', 'engineering colleges', 'coaching institutes', 'universities'],
-  health: ['multispeciality hospitals', 'nursing colleges', 'medical colleges', 'physiotherapy centres', 'rehabilitation centres'],
-  real: ['real estate developers', 'builders', 'interior designers', 'architects', 'real estate agents'],
-  drone: ['mining companies', 'solar power plants', 'infrastructure construction companies', 'agriculture FPO', 'surveyors'],
-  defence: ['defence training institutes', 'police training academies', 'NCC units'],
-  vr: ['event management companies', 'advertising agencies', 'museums', 'shopping malls', 'automobile showrooms'],
-};
-const ideasFor = (cat = '') => {
-  const c = cat.toLowerCase();
-  const key = Object.keys(IDEAS).find((k) => c.includes(k)) ?? 'vr';
-  return IDEAS[key];
-};
+import { ideasFor } from '../finder/setupPlan';
 
 const STATUS = {
   verified: { cls: 'on-tag', text: 'Verified email' },
@@ -32,14 +19,18 @@ export const EmailStatus = ({ status }) => (status && STATUS[status]
     </span>
   : null);
 
-const PROVIDERS = [
+// Where Find clients looks. OpenStreetMap is free with no key, so it's the default.
+export const PROVIDERS = [
+  { value: 'osm', label: 'OpenStreetMap — free, no key needed', help: 'Public map of real organisations (schools, hospitals, hotels, builders, offices…) with their listed phone, email and website. Type a kind of organisation and a city.' },
   { value: 'serper', label: 'Maps via Serper — free 2,500 searches, no card', help: 'Google Maps results through Serper.dev. Easiest to start.' },
   { value: 'google', label: 'Google Maps (Places API) — needs a card', help: 'Official Google API; free monthly allowance, then paid.' },
   { value: 'apollo', label: 'Apollo.io — decision makers by job title', help: 'Finds people like Principals or Hospital Administrators and reveals their work email (uses Apollo credits).' },
 ];
 const TITLE_IDEAS = ['Principal', 'Director', 'Administrator', 'Chairman', 'Head of Training', 'Marketing Head', 'Founder', 'CEO', 'Medical Superintendent'];
 
-const empty = { provider: 'serper', query: '', titles: '', keywords: '', city: '', offering_id: '', max_results: 20, every_days: 7, auto_email: true, active: true };
+export const providerName = (p) => PROVIDERS.find((x) => x.value === p)?.label.split(' — ')[0] ?? 'Google Maps';
+
+const empty = { provider: 'osm', query: '', titles: '', keywords: '', city: '', offering_id: '', max_results: 20, every_days: 7, auto_email: true, active: true };
 
 // simple CSV reader (quoted cells, commas, new lines)
 function parseCsv(text) {
@@ -142,8 +133,8 @@ export default function FindClients() {
         <div>
           <h1><Building2 size={22} className="inline-icon" /> Find clients</h1>
           <p className="muted">
-            Finds real organisations on Google Maps (e.g. CBSE schools in Jaipur), reads each one&apos;s own website for its official email and phone,
-            and checks the email really works. Autopilot then introduces PlinkMind to the verified ones and books calls.
+            Finds real organisations (e.g. CBSE schools in Jaipur) on OpenStreetMap, Google Maps or Apollo, reads each one&apos;s own website for its official
+            email and phone, and checks the email really works. Only organisations with an email or phone are saved. Autopilot then introduces PlinkMind to the verified ones and books calls.
           </p>
         </div>
       </div>
@@ -211,7 +202,8 @@ export default function FindClients() {
         <div className="card">
           <h2 className="card-title">Results for &quot;{result.search.query}{result.search.city ? ` in ${result.search.city}` : ''}&quot;</h2>
           <p className="small">
-            Google Maps found <b>{result.found}</b> · new <b>{result.new}</b> · saved <b>{result.saved}</b> · with a verified email <b>{result.verified}</b>
+            {providerName(result.search.provider)} found <b>{result.found}</b> · new <b>{result.new}</b> · saved <b>{result.saved}</b> · with a working email <b>{result.verified}</b>
+            {result.no_contact ? ` · ${result.no_contact} without an email or phone (not saved)` : ''}
             {result.no_website ? ` · ${result.no_website} without a website (skipped)` : ''}
             {result.hunter_credits_left !== null && result.hunter_credits_left !== undefined ? ` · Hunter credits left this month: ${result.hunter_credits_left}` : ''}
             {result.apollo_credits_left !== null && result.apollo_credits_left !== undefined ? ` · Apollo credits left this month: ${result.apollo_credits_left}` : ''}
@@ -245,7 +237,7 @@ export default function FindClients() {
             {searches.map((s) => (
               <div key={s.id} className={`search-row ${s.active ? '' : 'paused'}`}>
                 <div>
-                  <span className="tag muted-tag">{s.provider === 'apollo' ? 'Apollo' : s.provider === 'serper' ? 'Serper' : 'Google Maps'}</span>{' '}
+                  <span className="tag muted-tag">{providerName(s.provider)}</span>{' '}{s.auto && <span className="tag muted-tag" title="Created by Get started">Auto</span>}{' '}
                   <b>{s.provider === 'apollo' ? s.titles : s.query}</b>{s.provider === 'apollo' && s.query ? ` at ${s.query}` : ''}{s.city ? ` in ${s.city}` : ''}
                   <div className="small muted">
                     {offerings.find((o) => o.id === s.offering_id)?.name ?? 'No offering'} · up to {s.max_results} · every {s.every_days} days ·

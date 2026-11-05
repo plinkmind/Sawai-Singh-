@@ -65,8 +65,9 @@ export function Field({ field, value, onChange, options }) {
 /**
  * Generic list + add/edit modal for a table.
  * props: table, title, subtitle, fields, defaults, orderBy, renderCard(row, optionsMap), optionSources
+ *        embedded: true when shown inside another page (smaller title, no page padding)
  */
-export default function CrudPage({ table, title, subtitle, fields, defaults = {}, orderBy = 'created_at', ascending = false, renderCard, optionSources = {} }) {
+export default function CrudPage({ table, title, subtitle, fields, defaults = {}, orderBy = 'created_at', ascending = false, renderCard, optionSources = {}, embedded = false }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
@@ -112,10 +113,10 @@ export default function CrudPage({ table, title, subtitle, fields, defaults = {}
   };
 
   return (
-    <div className="page">
+    <div className={embedded ? 'embedded-list' : 'page'}>
       <div className="page-head">
         <div>
-          <h1>{title}</h1>
+          {embedded ? <h2 className="card-title" style={{ margin: 0 }}>{title}</h2> : <h1>{title}</h1>}
           {subtitle && <p className="muted">{subtitle}</p>}
         </div>
         <button className="btn primary" onClick={() => setEditing({ ...defaults })}><Plus size={16} /> Add</button>

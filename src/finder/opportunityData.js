@@ -14,11 +14,10 @@ export const TABS = [
   { key: 'contacted', label: 'Contacted' },
   { key: 'waste', label: 'Waste' },
   { key: 'dismissed', label: 'Not relevant' },
-  { key: 'sources', label: 'Sources' },
 ];
 
-/** Tabs that hold opportunities (everything except Sources). */
-export const LIST_TABS = TABS.filter((t) => t.key !== 'sources');
+/** Tabs that hold opportunities. (Sources has its own page.) */
+export const LIST_TABS = TABS;
 
 /** Bot stages that mean "the Autopilot is talking with them". */
 export const BOT_TALKING = ['emailed', 'sending', 'talking', 'human'];
