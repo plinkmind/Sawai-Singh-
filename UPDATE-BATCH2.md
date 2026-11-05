@@ -39,7 +39,7 @@ Open **Get started** in the app and go through the 5 steps:
 
 1. **Your company** — type your website, click **Read my website**, tick the offerings it finds.
 2. **What you sell** — for each offering, fill **Who buys it**, e.g. *CBSE schools, engineering colleges, hospitals, real estate developers*.
-3. **Where you sell** — your cities, e.g. *Jaipur, Delhi, Mumbai*. Keep **Only keep results with a way to contact them** ticked.
+3. **Where you sell** — your cities or states, e.g. *Jaipur, Delhi, Bengaluru, Kerala*. About 60 big Indian cities (old names like Bangalore, Bombay, Gurgaon too) and every state are built in. Keep **Only keep results with a way to contact them** ticked.
 4. **Start finding clients** — creates the searches and runs the first one so you see results straight away.
 5. **Autopilot** — sender email (verified in Brevo), a test email address for the first days, then **Autopilot ON**.
 

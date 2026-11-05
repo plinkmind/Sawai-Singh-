@@ -28,10 +28,11 @@ export const ideasFor = (category = '') => {
 // kinds of organisations OpenStreetMap can list (same words as the server)
 const OSM_WORDS = [
   /\b(schools?|cbse|icse|k-?12|pre-?school|play ?school|kindergarten)\b/i,
-  /\b(colleges?|universit(y|ies)|institutes?|polytechnic|engineering|medical college|nursing)\b/i,
+  /\b(colleges?|univer[cs]it(y|ies)|institutes?|polytechnic|engineering|medical college|nursing)\b/i,
   /\b(coaching|tuition|training (centre|center)s?|academ(y|ies)|skill)\b/i,
   /\b(hospitals?|multi-?speciality|healthcare|medical)\b/i,
-  /\b(clinics?|diagnostic|dental|physiotherapy|nursing homes?)\b/i,
+  /\b(clinics?|diagnostic|dental|dentists?|doctors?|physiotherapy|nursing homes?)\b/i,
+  /\b(construction|contractors?|civil engineering|infrastructure)\b/i,
   /\b(real ?estate|builders?|developers?|property|properties|realtors?|estate agents?)\b/i,
   /\b(architects?|interiors?|interior designers?)\b/i,
   /\b(hotels?|resorts?|hospitality)\b/i,

@@ -279,11 +279,12 @@ const OSM_UA = "PlinkMindSales/1.0 (+https://plinkmind.world)";
 // what people type → OpenStreetMap tags. Add rows here to support more kinds of organisations.
 export const OSM_KINDS: { label: string; words: RegExp; tags: string[] }[] = [
   { label: "Schools", words: /\b(schools?|cbse|icse|k-?12|pre-?school|play ?school|kindergarten)\b/i, tags: ['"amenity"="school"', '"amenity"="kindergarten"'] },
-  { label: "Colleges & universities", words: /\b(colleges?|universit(y|ies)|institutes?|polytechnic|engineering|medical college|nursing)\b/i, tags: ['"amenity"="college"', '"amenity"="university"'] },
+  { label: "Colleges & universities", words: /\b(colleges?|univer[cs]it(y|ies)|institutes?|polytechnic|engineering|medical college|nursing)\b/i, tags: ['"amenity"="college"', '"amenity"="university"'] },
   { label: "Coaching & training centres", words: /\b(coaching|tuition|training (centre|center)s?|academ(y|ies)|skill)\b/i, tags: ['"amenity"="training"', '"office"="educational_institution"', '"amenity"="prep_school"'] },
   { label: "Hospitals", words: /\b(hospitals?|multi-?speciality|healthcare|medical)\b/i, tags: ['"amenity"="hospital"'] },
-  { label: "Clinics", words: /\b(clinics?|diagnostic|dental|physiotherapy|nursing homes?)\b/i, tags: ['"amenity"="clinic"', '"healthcare"="clinic"', '"amenity"="dentist"'] },
+  { label: "Clinics", words: /\b(clinics?|diagnostic|dental|dentists?|doctors?|physiotherapy|nursing homes?)\b/i, tags: ['"amenity"="clinic"', '"healthcare"="clinic"', '"amenity"="dentist"'] },
   { label: "Real estate", words: /\b(real ?estate|builders?|developers?|property|properties|realtors?|estate agents?)\b/i, tags: ['"office"="estate_agent"', '"office"="property_management"', '"craft"="builder"'] },
+  { label: "Construction companies", words: /\b(construction|contractors?|civil engineering|infrastructure)\b/i, tags: ['"office"="construction_company"', '"craft"="builder"', '"office"="engineer"'] },
   { label: "Architects & interiors", words: /\b(architects?|interiors?|interior designers?)\b/i, tags: ['"office"="architect"', '"shop"="interior_decoration"'] },
   { label: "Hotels & resorts", words: /\b(hotels?|resorts?|hospitality)\b/i, tags: ['"tourism"="hotel"', '"leisure"="resort"'] },
   { label: "Museums & attractions", words: /\b(museums?|galler(y|ies)|attractions?|science (centre|center)s?|planetarium)\b/i, tags: ['"tourism"="museum"', '"tourism"="gallery"', '"tourism"="attraction"'] },
@@ -302,18 +303,86 @@ export type OsmOrg = {
   id: string; name: string; website: string | null; email: string | null; phone: string | null; city: string | null; kind: string;
 };
 
-async function cityArea(city: string): Promise<{ south: number; west: number; north: number; east: number; name: string }> {
-  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(city)}`;
-  const res = await fetch(url, { headers: { "User-Agent": OSM_UA, "Accept-Language": "en" }, signal: AbortSignal.timeout(15000) });
-  const j = await res.json().catch(() => []);
-  const hit = Array.isArray(j) ? j[0] : null;
-  if (!res.ok || !hit?.boundingbox) throw new Error(`OpenStreetMap could not find the city "${city}". Check the spelling.`);
-  let [south, north, west, east] = hit.boundingbox.map(Number);
-  // very large areas (a whole state) are slow: keep a box of at most ~60 km around the centre
-  const lat = Number(hit.lat), lon = Number(hit.lon);
-  if (north - south > 0.6) { south = lat - 0.3; north = lat + 0.3; }
-  if (east - west > 0.6) { west = lon - 0.3; east = lon + 0.3; }
-  return { south, west, north, east, name: String(hit.display_name ?? city).split(",")[0] };
+// ── Where to search: a city (a box around it) or a whole state (its boundary) ──
+// Big Indian cities and all states are built in, so searching them never depends on an outside lookup.
+// Anything else goes to Nominatim (OpenStreetMap's city lookup), then to a name search on the map itself.
+type SearchArea = { pre: string; filter: string; name: string; wide: boolean };
+
+const CITY_ALIASES: Record<string, string> = {
+  bangalore: "bengaluru", bombay: "mumbai", calcutta: "kolkata", madras: "chennai", gurgaon: "gurugram", "new delhi": "delhi",
+  trivandrum: "thiruvananthapuram", cochin: "kochi", ernakulam: "kochi", calicut: "kozhikode", pondicherry: "puducherry",
+  baroda: "vadodara", poona: "pune", mysore: "mysuru", mangalore: "mangaluru", benares: "varanasi", banaras: "varanasi",
+  allahabad: "prayagraj", vizag: "visakhapatnam", "navi-mumbai": "navi mumbai", orissa: "odisha", pondy: "puducherry",
+  "j&k": "jammu and kashmir", "jammu & kashmir": "jammu and kashmir", "ncr": "delhi", "delhi ncr": "delhi",
+};
+
+// centre latitude, longitude and half the box size in degrees (0.15° ≈ 16 km)
+const INDIA_CITIES: Record<string, [number, number, number]> = {
+  delhi: [28.6139, 77.209, 0.25], mumbai: [19.076, 72.8777, 0.22], bengaluru: [12.9716, 77.5946, 0.22], chennai: [13.0827, 80.2707, 0.2],
+  kolkata: [22.5726, 88.3639, 0.2], hyderabad: [17.385, 78.4867, 0.22], pune: [18.5204, 73.8567, 0.18], ahmedabad: [23.0225, 72.5714, 0.18],
+  jaipur: [26.9124, 75.7873, 0.16], surat: [21.1702, 72.8311, 0.15], lucknow: [26.8467, 80.9462, 0.16], kanpur: [26.4499, 80.3319, 0.14],
+  nagpur: [21.1458, 79.0882, 0.14], indore: [22.7196, 75.8577, 0.14], bhopal: [23.2599, 77.4126, 0.14], patna: [25.5941, 85.1376, 0.13],
+  vadodara: [22.3072, 73.1812, 0.13], ludhiana: [30.901, 75.8573, 0.13], agra: [27.1767, 78.0081, 0.13], nashik: [19.9975, 73.7898, 0.13],
+  varanasi: [25.3176, 82.9739, 0.12], chandigarh: [30.7333, 76.7794, 0.12], coimbatore: [11.0168, 76.9558, 0.14], kochi: [9.9312, 76.2673, 0.14],
+  thiruvananthapuram: [8.5241, 76.9366, 0.13], kozhikode: [11.2588, 75.7804, 0.12], thrissur: [10.5276, 76.2144, 0.1], visakhapatnam: [17.6868, 83.2185, 0.14],
+  guwahati: [26.1445, 91.7362, 0.13], bhubaneswar: [20.2961, 85.8245, 0.13], dehradun: [30.3165, 78.0322, 0.12], noida: [28.5355, 77.391, 0.1],
+  gurugram: [28.4595, 77.0266, 0.12], ghaziabad: [28.6692, 77.4538, 0.1], faridabad: [28.4089, 77.3178, 0.1], jodhpur: [26.2389, 73.0243, 0.12],
+  udaipur: [24.5854, 73.7125, 0.1], kota: [25.2138, 75.8648, 0.1], ajmer: [26.4499, 74.6399, 0.1], bikaner: [28.0229, 73.3119, 0.1],
+  raipur: [21.2514, 81.6296, 0.12], ranchi: [23.3441, 85.3096, 0.12], amritsar: [31.634, 74.8723, 0.1], mysuru: [12.2958, 76.6394, 0.1],
+  mangaluru: [12.9141, 74.856, 0.1], madurai: [9.9252, 78.1198, 0.12], vijayawada: [16.5062, 80.648, 0.11], srinagar: [34.0837, 74.7973, 0.12],
+  jammu: [32.7266, 74.857, 0.1], shimla: [31.1048, 77.1734, 0.08], puducherry: [11.9416, 79.8083, 0.08], gwalior: [26.2183, 78.1828, 0.1],
+  jabalpur: [23.1815, 79.9864, 0.1], meerut: [28.9845, 77.7064, 0.1], aurangabad: [19.8762, 75.3433, 0.1], rajkot: [22.3039, 70.8022, 0.1],
+  thane: [19.2183, 72.9781, 0.1], "navi mumbai": [19.033, 73.0297, 0.1], prayagraj: [25.4358, 81.8463, 0.1], panaji: [15.4909, 73.8278, 0.07],
+  hubli: [15.3647, 75.124, 0.1], belgaum: [15.8497, 74.4977, 0.08], tiruchirappalli: [10.7905, 78.7047, 0.1],
+  salem: [11.6643, 78.146, 0.1], warangal: [17.9689, 79.5941, 0.1], guntur: [16.3067, 80.4365, 0.09], nellore: [14.4426, 79.9865, 0.08],
+  jamshedpur: [22.8046, 86.2029, 0.1], dhanbad: [23.7957, 86.4304, 0.09], siliguri: [26.7271, 88.3953, 0.08], cuttack: [20.4625, 85.883, 0.08],
+};
+
+// OpenStreetMap names of Indian states and union territories (searched by their whole boundary)
+const INDIA_STATES = [
+  "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh", "Goa", "Gujarat", "Haryana", "Himachal Pradesh", "Jharkhand",
+  "Karnataka", "Kerala", "Madhya Pradesh", "Maharashtra", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Odisha", "Punjab", "Rajasthan",
+  "Sikkim", "Tamil Nadu", "Telangana", "Tripura", "Uttar Pradesh", "Uttarakhand", "West Bengal", "Jammu and Kashmir", "Ladakh",
+];
+
+const boxArea = (lat: number, lon: number, half: number, name: string): SearchArea =>
+  ({ pre: "", filter: `(${lat - half},${lon - half},${lat + half},${lon + half})`, name, wide: false });
+
+const cleanPlace = (s: string) => s.toLowerCase().replace(/\b(city|district|dist\.?|metro|india)\b/g, " ").replace(/[^a-z&\- ]+/g, " ").replace(/\s+/g, " ").trim();
+const titleCase = (s: string) => s.replace(/\b\w/g, (c) => c.toUpperCase());
+
+async function searchArea(input: string): Promise<SearchArea> {
+  const key = CITY_ALIASES[cleanPlace(input)] ?? cleanPlace(input);
+  if (!key) throw new Error("Add a city or state, e.g. Jaipur or Kerala.");
+
+  const city = INDIA_CITIES[key];
+  if (city) return boxArea(city[0], city[1], city[2], titleCase(key));
+
+  const state = INDIA_STATES.find((st) => st.toLowerCase() === key);
+  if (state) return { pre: `area["name"="${state}"]["admin_level"="4"]->.a;`, filter: "(area.a)", name: state, wide: true };
+
+  // not built in: ask Nominatim (it may refuse requests from cloud servers; then we fall through)
+  let note = "";
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(input)}`;
+    const res = await fetch(url, { headers: { "User-Agent": OSM_UA, "Accept-Language": "en" }, signal: AbortSignal.timeout(12000) });
+    if (res.ok) {
+      const hit = (await res.json().catch(() => []))?.[0];
+      if (hit?.lat) {
+        const bb = (hit.boundingbox ?? []).map(Number);
+        const half = bb.length === 4 ? Math.min(0.25, Math.max(0.05, (bb[1] - bb[0]) / 2, (bb[3] - bb[2]) / 2)) : 0.12;
+        return boxArea(Number(hit.lat), Number(hit.lon), half, String(hit.display_name ?? input).split(",")[0]);
+      }
+      note = "not found by the city lookup";
+    } else {
+      note = `city lookup answered HTTP ${res.status}`;
+    }
+  } catch (e) {
+    note = `city lookup did not answer (${(e as Error).message})`;
+  }
+  // last try: a town / district boundary with this name, straight from the map
+  const safe = titleCase(key).replace(/[^A-Za-z -]/g, "");
+  return { pre: `area["name"~"^${safe}$",i]["boundary"="administrative"]["admin_level"~"^(5|6|7|8)$"]->.a;`, filter: "(area.a)", name: `${safe} (${note})`, wide: true };
 }
 
 const pickTag = (t: Record<string, string>, ...keys: string[]) => keys.map((k) => t[k]).find((v) => v && String(v).trim()) ?? null;
@@ -323,11 +392,11 @@ export async function osmPlaces(query: string, city: string, max: number): Promi
   if (!kinds.length) {
     throw new Error(`OpenStreetMap needs a kind of organisation in the search, e.g. ${OSM_KINDS.slice(0, 6).map((k) => k.label.toLowerCase()).join(", ")}.`);
   }
-  if (!city?.trim()) throw new Error("Add a city for OpenStreetMap searches, e.g. Jaipur.");
-  const a = await cityArea(city.trim());
-  const bbox = `${a.south},${a.west},${a.north},${a.east}`;
-  const parts = kinds.flatMap((k) => k.tags.map((t) => `nwr[${t}]["name"](${bbox});`)).join("\n");
-  const ql = `[out:json][timeout:40];\n(\n${parts}\n);\nout tags center 1500;`;
+  if (!city?.trim()) throw new Error("Add a city or state for OpenStreetMap searches, e.g. Jaipur or Kerala.");
+  const a = await searchArea(city.trim());
+  const parts = kinds.flatMap((k) => k.tags.map((t) => `nwr[${t}]["name"]${a.filter};`)).join("\n");
+  // a whole state takes longer for the map server to search
+  const ql = `[out:json][timeout:${a.wide ? 80 : 40}];\n${a.pre}\n(\n${parts}\n);\nout tags center 1500;`;
 
   let j: any = null;
   // two public Overpass servers: try the second if the first is busy
@@ -342,7 +411,10 @@ export async function osmPlaces(query: string, city: string, max: number): Promi
       if (res.ok) { j = await res.json(); break; }
     } catch { /* try the next server */ }
   }
-  if (!j) throw new Error("OpenStreetMap is busy right now. The search will run again on the next check.");
+  if (!j) throw new Error("OpenStreetMap's map server is busy right now. The search will run again on the next automatic check.");
+  if (!(j.elements ?? []).length && a.name.includes("(")) {
+    throw new Error(`Could not find the place "${city}" on OpenStreetMap (${a.name.split("(")[1].replace(")", "")}). Try the nearest big city, e.g. Jaipur, Kochi, Bengaluru.`);
+  }
 
   const kindOf = (t: Record<string, string>) =>
     kinds.find((k) => k.tags.some((tag) => { const [key, val] = tag.replaceAll('"', "").split("="); return t[key] === val; }))?.label ?? kinds[0].label;
@@ -353,7 +425,7 @@ export async function osmPlaces(query: string, city: string, max: number): Promi
     if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
     const email = pickTag(t, "email", "contact:email")?.split(/[;,\s]+/)[0]?.toLowerCase() ?? null;
     const phone = pickTag(t, "phone", "contact:phone", "contact:mobile", "mobile")?.split(/[;,]/)[0]?.trim() ?? null;
-    return { id: `${e.type}/${e.id}`, name: String(t.name).trim(), website, email, phone, city: t["addr:city"] ?? a.name, kind: kindOf(t) };
+    return { id: `${e.type}/${e.id}`, name: String(t.name).trim(), website, email, phone, city: t["addr:city"] ?? a.name.split(" (")[0], kind: kindOf(t) };
   });
   // most useful first: email, then phone, then a website we can read for contacts
   const rank = (o: OsmOrg) => (o.email ? 4 : 0) + (o.phone ? 2 : 0) + (o.website ? 1 : 0);
