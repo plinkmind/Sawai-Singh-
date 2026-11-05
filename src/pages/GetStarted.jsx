@@ -359,9 +359,9 @@ function WhereStep({ s, saveSettings, flash }) {
   return (
     <Step n={3} id="step-3" icon={MapPin} title="Where you sell" done={!!s.target_cities}>
       <form onSubmit={save}>
-        <label className="field"><span>Cities (comma between)</span>
-          <input value={cities} placeholder="e.g. Jaipur, Delhi, Mumbai" onChange={(e) => setCities(e.target.value)} />
-          <small className="muted">Up to 8. Each kind of client is searched in each city.</small>
+        <label className="field"><span>Cities or states (comma between)</span>
+          <input value={cities} placeholder="e.g. Jaipur, Delhi, Bengaluru, Kerala" onChange={(e) => setCities(e.target.value)} />
+          <small className="muted">Up to 8. Each kind of client is searched in each place. A city gives the most focused results; a state (e.g. Kerala) searches the whole state.</small>
         </label>
         <label className="check">
           <input type="checkbox" checked={rule} onChange={(e) => setRule(e.target.checked)} />

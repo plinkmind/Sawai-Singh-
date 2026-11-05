@@ -155,7 +155,7 @@ export default function FindClients() {
               {offerings.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
             </select>
           </label>
-          <label className="field"><span>City / area</span>
+          <label className="field"><span>City or state</span>
             <input value={form.city} placeholder="e.g. Jaipur" onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))} />
           </label>
           {form.provider === 'apollo' && (

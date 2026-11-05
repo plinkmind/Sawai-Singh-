@@ -262,6 +262,7 @@ async function runProspectSearch(search: any) {
     apolloLeft = apollo.left.credits;
   } else if (provider === "osm") {
     // OpenStreetMap: free, no key. Contacts come from the map listing or the organisation's own website.
+    const started = Date.now();
     const orgs = await osmPlaces(String(search.query ?? ""), String(search.city ?? ""), Math.min(60, Number(search.max_results) || 20) * 2);
     found = orgs.length;
     const ids = orgs.map((o) => `osm:${o.id}`);
@@ -277,7 +278,8 @@ async function runProspectSearch(search: any) {
         let phone = o.phone;
         let description = `${o.kind.replace(/s$/, "")} in ${o.city ?? search.city}.`;
         // no email on the map → read their own website's contact page (max 15 per search)
-        if (!email && o.website && siteReads < 15) {
+        // (stop reading websites after ~90 s, so the whole run stays inside Supabase's time limit)
+        if (!email && o.website && siteReads < 15 && Date.now() - started < 90000) {
           siteReads++;
           const p = await buildProspect({ place_id: "", website: o.website }, { hunterKey, hunterLeft: hunter.left }).catch(() => null);
           if (p?.email) { email = p.email; source = p.email_source; }
