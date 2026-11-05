@@ -1,25 +1,31 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { supabase, SUPABASE_URL } from './lib/supabase';
 import Layout from './components/Layout';
 import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
-import Inbox from './pages/Inbox';
-import Leads from './pages/Leads';
-import Outreach from './pages/Outreach';
-import Insights from './pages/Insights';
-import Opportunities from './pages/Opportunities';
-import Calls from './pages/Calls';
-import Offerings from './pages/Offerings';
-import Events from './pages/Events';
-import Knowledge from './pages/Knowledge';
-import WidgetSetup from './pages/WidgetSetup';
-import ChatWidget from './pages/ChatWidget';
-import SavePost from './pages/SavePost';
-import Proposal from './pages/Proposal';
-import FindClients from './pages/FindClients';
-import SchoolsLanding from './marketing/SchoolsLanding';
-import VrLabArticle from './marketing/VrLabArticle';
+
+// Each page is loaded only when it's opened, so the public chat widget and
+// landing pages stay small and fast for website visitors.
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Insights = lazy(() => import('./pages/Insights'));
+const Opportunities = lazy(() => import('./pages/Opportunities'));
+const FindClients = lazy(() => import('./pages/FindClients'));
+const Outreach = lazy(() => import('./pages/Outreach'));
+const Inbox = lazy(() => import('./pages/Inbox'));
+const Calls = lazy(() => import('./pages/Calls'));
+const Leads = lazy(() => import('./pages/Leads'));
+const Offerings = lazy(() => import('./pages/Offerings'));
+const Events = lazy(() => import('./pages/Events'));
+const Knowledge = lazy(() => import('./pages/Knowledge'));
+const WidgetSetup = lazy(() => import('./pages/WidgetSetup'));
+const SavePost = lazy(() => import('./pages/SavePost'));
+const Proposal = lazy(() => import('./pages/Proposal'));
+// public pages (no login)
+const ChatWidget = lazy(() => import('./pages/ChatWidget'));
+const SchoolsLanding = lazy(() => import('./marketing/SchoolsLanding'));
+const VrLabArticle = lazy(() => import('./marketing/VrLabArticle'));
+
+const PageLoading = () => <div className="center-screen muted">Loading…</div>;
 
 export default function App() {
   const [session, setSession] = useState(undefined);
@@ -42,6 +48,7 @@ export default function App() {
   }
 
   return (
+    <Suspense fallback={<PageLoading />}>
     <Routes>
       {/* public: embedded in plinkmind.world via widget.js */}
       <Route path="/chat" element={<ChatWidget />} />
@@ -50,7 +57,7 @@ export default function App() {
       <Route path="/vr-lab-for-schools" element={<VrLabArticle />} />
 
       {session === undefined ? (
-        <Route path="*" element={<div className="center-screen muted">Loading…</div>} />
+        <Route path="*" element={<PageLoading />} />
       ) : !session ? (
         <Route path="*" element={<Login />} />
       ) : (
@@ -76,5 +83,6 @@ export default function App() {
         </>
       )}
     </Routes>
+    </Suspense>
   );
 }

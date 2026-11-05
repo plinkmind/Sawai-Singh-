@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
   Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound, Bot, MessageSquare, Trash, Target,
-  CalendarClock, FileText, Eye, BrainCircuit, Bookmark, Building2,
+  CalendarClock, FileText, Eye, BrainCircuit, Bookmark, Building2, Download,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { supabase, timeAgo } from '../lib/supabase';
@@ -11,23 +11,9 @@ import { Field } from '../components/CrudPage';
 import { draftFor, ALERT_IDEAS } from '../finder/drafts';
 import { PLATFORMS, API_TEMPLATES, STATE_PORTALS } from '../finder/platforms';
 import { EmailStatus } from './FindClients';
-
-const TABS = [
-  { key: 'new', label: 'New' },
-  { key: 'bot', label: 'Bot talking' },
-  { key: 'contacted', label: 'Contacted' },
-  { key: 'waste', label: 'Waste' },
-  { key: 'dismissed', label: 'Not relevant' },
-  { key: 'sources', label: 'Sources' },
-];
-const BOT_TALKING = ['emailed', 'sending', 'talking', 'human'];
-
-// which rows each tab shows
-function tabQuery(q, tab) {
-  if (tab === 'bot') return q.eq('status', 'contacted').in('bot_stage', BOT_TALKING);
-  if (tab === 'contacted') return q.eq('status', 'contacted').or('bot_stage.is.null,bot_stage.eq.lead,bot_stage.eq.no_email');
-  return q.eq('status', tab);
-}
+import { TABS, tabQuery } from '../finder/opportunityData';
+import { gmailComposeUrl } from '../lib/gmail';
+import OpportunityExport from '../components/OpportunityExport';
 
 const BOT_BADGE = {
   emailed: { cls: 'bot', text: 'Bot emailed — waiting for reply' },
@@ -122,6 +108,10 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         {o.status === 'new' && (
           <>
             <button className="btn sm primary" onClick={() => onWrite(o, draft)}><Mail size={14} /> Write email</button>
+            {o.contact_email && (
+              <a className="btn sm" href={gmailComposeUrl({ to: o.contact_email, subject: draft.subject, body: draft.body })}
+                target="_blank" rel="noreferrer" title="Open this email in Gmail, ready to send"><Mail size={14} /> Open in Gmail</a>
+            )}
             <CopyBtn text={draft.reply} label="Copy reply" />
             <a className="btn sm" href={o.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open source</a>
             <span className="spacer" />
@@ -709,6 +699,7 @@ export default function Opportunities() {
   const [sending, setSending] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
   const [deleting, setDeleting] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const flash = (t) => { setNotice(t); setTimeout(() => setNotice(''), 5000); };
 
@@ -840,9 +831,14 @@ export default function Opportunities() {
           <h1><Radar size={22} className="inline-icon" /> Opportunities</h1>
           <p className="muted">Public needs and tenders that match your offerings, found automatically. Review, then contact the good ones in one click.</p>
         </div>
-        <button className="btn primary" onClick={runNow} disabled={running}>
-          <RefreshCw size={16} className={running ? 'spin' : ''} /> {running ? 'Searching…' : 'Find now'}
-        </button>
+        <div className="row">
+          <button className="btn ghost" onClick={() => setExporting(true)} title="Download opportunities with email, phone and Gmail links">
+            <Download size={16} /> Download CSV
+          </button>
+          <button className="btn primary" onClick={runNow} disabled={running}>
+            <RefreshCw size={16} className={running ? 'spin' : ''} /> {running ? 'Searching…' : 'Find now'}
+          </button>
+        </div>
       </div>
 
       <div className={`ap-bar ${settings.autopilot_on ? 'on' : ''}`}>
@@ -892,6 +888,7 @@ export default function Opportunities() {
           {selected.size > 0 && (
             <div className="bulk-bar">
               <b>{selected.size} selected</b>
+              <button className="btn sm" onClick={() => setExporting(true)}><Download size={14} /> Download CSV</button>
               <button className="btn sm danger" onClick={() => bulk('deleted')} disabled={deleting}><Trash2 size={14} /> {deleting ? 'Deleting…' : 'Delete'}</button>
               {tab === 'new' && <button className="btn sm" onClick={() => bulk('dismissed')} disabled={deleting}><X size={14} /> Not relevant</button>}
               <button className="btn sm ghost" onClick={() => setSelected(new Set())}>Clear</button>
@@ -914,10 +911,30 @@ export default function Opportunities() {
         </>
       )}
 
+      {exporting && (
+        <OpportunityExport
+          tab={tab === 'sources' ? 'new' : tab}
+          offeringId={tab === 'sources' ? '' : offFilter}
+          offeringName={tab === 'sources' ? '' : offerings.find((x) => x.id === offFilter)?.name}
+          minScore={tab === 'sources' ? 0 : minScore}
+          selectedIds={[...selected]}
+          shownCount={tab === 'sources' ? counts.new ?? 0 : shown.length}
+          context={{ offerings, settings, yourName: readName() }}
+          onClose={() => setExporting(false)}
+          onDone={(n) => { setExporting(false); flash(`Downloaded ${n} ${n === 1 ? 'opportunity' : 'opportunities'} as CSV.`); }}
+        />
+      )}
+
       {composer && (
         <Modal wide title="Email this opportunity" onClose={() => setComposer(null)}
           footer={<>
             <button className="btn ghost" type="button" onClick={() => setComposer(null)}>Cancel</button>
+            {composer.to && (
+              <a className="btn" href={gmailComposeUrl({ to: composer.to, subject: composer.subject, body: composer.body })}
+                target="_blank" rel="noreferrer" title="Send it yourself from Gmail instead (the app will not log it)">
+                <Mail size={16} /> Open in Gmail
+              </a>
+            )}
             <button className="btn primary" form="composer" disabled={sending}><Mail size={16} /> {sending ? 'Sending…' : 'Send email'}</button>
           </>}>
           <form id="composer" onSubmit={send}>

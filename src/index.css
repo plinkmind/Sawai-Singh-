@@ -467,3 +467,18 @@ body.widget-body { background: transparent; }
 .search-list { display: grid; gap: 8px; }
 .search-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .search-row.paused { opacity: .6; }
+
+/* ── Download CSV dialog (Opportunities) ── */
+.export-choices { display: flex; flex-direction: column; gap: 8px; }
+.export-choice { display: flex; gap: 10px; align-items: flex-start; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; transition: .15s; }
+.export-choice:hover { border-color: #c7c9d1; }
+.export-choice.on { border-color: var(--accent); background: var(--accent-soft); }
+.export-choice input { width: auto; margin-top: 2px; accent-color: var(--accent); }
+.export-choice span { display: flex; flex-direction: column; gap: 2px; }
+.export-cols { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.export-cols .chip { font-size: 11.5px; padding: 3px 9px; }
+
+/* ── Sidebar sections ── */
+.nav-section { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #8b80b8; padding: 14px 12px 4px; }
+.nav-group:first-child .nav-section { padding-top: 4px; }
+.sidebar nav { overflow-y: auto; }

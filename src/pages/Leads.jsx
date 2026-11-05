@@ -4,6 +4,7 @@ import { Plus, Download, Phone, Mail, Search, MessagesSquare, Flame, BrainCircui
 import { supabase, STAGES, inr, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
+import { csvDate, datedFilename, downloadCsv } from '../lib/csv';
 
 const leadFields = [
   { key: 'name', label: 'Name' },
@@ -34,7 +35,27 @@ const dueText = (iso) => {
   return days < 0 ? `overdue ${-days}d` : days === 0 ? 'today' : days === 1 ? 'tomorrow' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 };
 
-const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+// columns of Leads → Export CSV
+const LEAD_CSV_COLUMNS = [
+  { header: 'Name', value: (l) => l.name },
+  { header: 'Phone', value: (l) => l.phone },
+  { header: 'Email', value: (l) => l.email },
+  { header: 'Organisation', value: (l) => l.organization },
+  { header: 'City', value: (l) => l.city },
+  { header: 'Offering', value: (l) => l.offerings?.name },
+  { header: 'Interest', value: (l) => l.interest },
+  { header: 'Stage', value: (l) => STAGES.find((s) => s.key === l.stage)?.label ?? l.stage },
+  { header: 'Deal value (INR)', value: (l) => l.deal_value },
+  { header: 'Score', value: (l) => l.score },
+  { header: 'Temperature', value: (l) => l.temperature },
+  { header: 'Source', value: (l) => l.source },
+  { header: 'Assigned to', value: (l) => l.assigned_to },
+  { header: 'Next step', value: (l) => l.next_step },
+  { header: 'Next step on', value: (l) => csvDate(l.next_step_at) },
+  { header: 'Requirement', value: (l) => l.requirement },
+  { header: 'Notes', value: (l) => l.notes },
+  { header: 'Created', value: (l) => csvDate(l.created_at) },
+];
 
 export default function Leads() {
   const [leads, setLeads] = useState([]);
@@ -113,15 +134,7 @@ export default function Leads() {
     await supabase.from('leads').update(patch).eq('id', lead.id);
   };
 
-  const exportCsv = () => {
-    const cols = ['name', 'phone', 'email', 'organization', 'city', 'interest', 'stage', 'deal_value', 'score', 'source', 'requirement', 'notes', 'created_at'];
-    const rows = filtered.map((l) => [...cols.map((c) => csvCell(l[c])), csvCell(l.offerings?.name)].join(','));
-    const blob = new Blob([[...cols, 'offering'].join(',') + '\n' + rows.join('\n')], { type: 'text/csv' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `plinkmind-leads-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-  };
+  const exportCsv = () => downloadCsv(datedFilename('leads'), LEAD_CSV_COLUMNS, filtered);
 
   return (
     <div className="page wide">

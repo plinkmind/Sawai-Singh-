@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, MessagesSquare, KanbanSquare, Send, TrendingUp, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
@@ -8,19 +8,28 @@ import { supabase } from '../lib/supabase';
 import Logo from '../components/Logo';
 import AlertToasts, { useAlerts } from './AlertToasts';
 
+// Sidebar, grouped by what you're doing. Add a page here and in App.jsx.
 const NAV = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/opportunities', label: 'Opportunities', icon: Radar, badge: 'opps' },
-  { to: '/find-clients', label: 'Find clients', icon: Building2 },
-  { to: '/inbox', label: 'Inbox', icon: MessagesSquare, badge: 'inbox' },
-  { to: '/calls', label: 'Calls', icon: PhoneCall, badge: 'calls' },
-  { to: '/leads', label: 'Leads pipeline', icon: KanbanSquare },
-  { to: '/outreach', label: 'Outreach', icon: Send },
-  { to: '/insights', label: 'Insights', icon: TrendingUp },
-  { to: '/offerings', label: 'Offerings', icon: Boxes },
-  { to: '/events', label: 'Events', icon: CalendarDays },
-  { to: '/knowledge', label: 'Bot knowledge', icon: BookOpen },
-  { to: '/widget', label: 'Website widget', icon: Code2 },
+  { section: 'Overview', items: [
+    { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+    { to: '/insights', label: 'Insights', icon: TrendingUp },
+  ] },
+  { section: 'Prospecting', items: [
+    { to: '/opportunities', label: 'Opportunities', icon: Radar, badge: 'opps' },
+    { to: '/find-clients', label: 'Find clients', icon: Building2 },
+    { to: '/outreach', label: 'Outreach', icon: Send },
+  ] },
+  { section: 'Sell', items: [
+    { to: '/inbox', label: 'Inbox', icon: MessagesSquare, badge: 'inbox' },
+    { to: '/calls', label: 'Calls', icon: PhoneCall, badge: 'calls' },
+    { to: '/leads', label: 'Leads pipeline', icon: KanbanSquare },
+  ] },
+  { section: 'Setup', items: [
+    { to: '/offerings', label: 'Offerings', icon: Boxes },
+    { to: '/events', label: 'Events', icon: CalendarDays },
+    { to: '/knowledge', label: 'Bot knowledge', icon: BookOpen },
+    { to: '/widget', label: 'Website widget', icon: Code2 },
+  ] },
 ];
 
 export default function Layout({ session }) {
@@ -64,13 +73,18 @@ export default function Layout({ session }) {
           <button className="icon-btn only-mobile" onClick={() => setOpen(false)}><X size={18} /></button>
         </div>
         <nav>
-          {NAV.map(({ to, label, icon: Icon, end, badge }) => (
-            <NavLink key={to} to={to} end={end} onClick={() => setOpen(false)}
-              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-              <Icon size={18} />
-              <span>{label}</span>
-              {badge && counts[badge] > 0 && <span className={`nav-badge ${badge === 'opps' ? 'soft' : ''}`}>{counts[badge]}</span>}
-            </NavLink>
+          {NAV.map(({ section, items }) => (
+            <div key={section} className="nav-group">
+              <div className="nav-section">{section}</div>
+              {items.map(({ to, label, icon: Icon, end, badge }) => (
+                <NavLink key={to} to={to} end={end} onClick={() => setOpen(false)}
+                  className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <Icon size={18} />
+                  <span>{label}</span>
+                  {badge && counts[badge] > 0 && <span className={`nav-badge ${badge === 'opps' ? 'soft' : ''}`}>{counts[badge]}</span>}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="sidebar-foot">
@@ -85,7 +99,7 @@ export default function Layout({ session }) {
           <button className="icon-btn" onClick={() => setOpen(true)}><Menu size={20} /></button>
           <strong>PlinkMind Sales</strong>
         </div>
-        <Outlet />
+        <Suspense fallback={<div className="page muted">Loading…</div>}><Outlet /></Suspense>
       </main>
       <AlertToasts toasts={toasts} onDismiss={dismiss} onOpen={(t) => { dismiss(t.id); if (t.link) navigate(t.link); }} />
     </div>
