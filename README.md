@@ -2,7 +2,7 @@
 
 **PlinkMind's sales & marketing app.** It finds people who need what PlinkMind sells, contacts them, talks with them through a chatbot, books calls and tracks every deal until it's won.
 
-**New here?** After installing (section 2), open **Get started** in the app: add your website, what you sell and your cities, and it starts finding real organisations with an email or phone number by itself. What changed in the latest update: [`UPDATE-BATCH3.md`](UPDATE-BATCH3.md).
+**New here?** After installing (section 2), open **Get started** in the app: add your website, what you sell and your cities, and it starts finding real organisations with an email or phone number by itself. What changed in the latest update: [`UPDATE-BATCH4.md`](UPDATE-BATCH4.md) (team roles, lead sharing, bulk actions, email performance).
 
 Runs on **free plans** (Supabase + Vercel or Netlify). AI is optional: everything works without it.
 
@@ -31,17 +31,21 @@ The sidebar is grouped the way a sale moves: **find → talk → close**, plus t
 | **Overview** | **Get started** | 5 steps that set everything to work, plus a live check that every automatic part is running |
 | | **Dashboard** | Chats, leads, demos, revenue won, open pipeline, hot leads at a glance |
 | | **Insights** | Funnel, where leads come from, A/B test winner, why deals were won or lost, weekly review |
+| | **Email performance** | Sent → opened → replied → call booked, by step, offering and kind of contact; best subject lines; advice |
 | **Prospecting** | **Opportunities** | Tenders and public posts that match your offerings, found every 3 hours and scored by match %. Email them, open the email in Gmail, or **download them as CSV** with email, phone and a Gmail link per contact |
 | | **Find clients** | Search "CBSE schools in Jaipur": real organisations from **OpenStreetMap (free, no key)**, Google Maps / Serper or Apollo, with checked official emails and phones |
 | | **Sources** | Everything the finder reads: automatic news and tender searches, ready-made platforms, your own sources, each with its status |
 | | **Outreach** | Ready-made message sequences for principals, coordinators and school groups, with a daily to-do |
 | **Sell** | **Inbox** | Every chat and email conversation, live. **Take over** from the bot any time |
 | | **Calls** | Calls booked by the chatbot or Autopilot, with video links and reminders |
-| | **Leads pipeline** | New → Qualified → Demo booked → Proposal → Won / Lost. Drag and drop, hot/warm/cold, proposals as PDF, CSV export |
-| **Setup** | **Offerings** | What you sell. The bot explains these and the finder searches for them |
+| | **Leads pipeline** | New → Qualified → Demo booked → Proposal → Won / Lost. Drag and drop, hot/warm/cold, assign to team members, bulk actions, proposals as PDF, CSV export |
+| **Setup** | **Team** | Invite people, Admin / Rep roles, turn access off, share new leads automatically |
+| | **Offerings** | What you sell. The bot explains these and the finder searches for them |
 | | **Events** | Expos, demos and webinars the bot invites people to |
 | | **Bot knowledge** | Tabs: Company · Chatbot (greeting, FAQs) · Email & calls · Autopilot · Channels (Messenger / Instagram / WhatsApp) |
 | | **Website widget** | One line of code that puts the chatbot on plinkmind.world |
+
+**Roles:** *Admins* see everything. *Reps* see Overview, Prospecting and Sell, but not the Setup pages or Sources, and can't delete leads. Everyone who had a login before Batch 4 is an Admin.
 
 **Public pages (no login):** `/chat` (the chatbot), `/schools` (landing page), `/vr-lab-for-schools` (article).
 
@@ -74,7 +78,7 @@ About an hour in total. Each step links to the detail below.
 
 - [ ] **Supabase project**: create a free project at [supabase.com](https://supabase.com)
 - [ ] **Database**: run the SQL files in order ([section 3](#3-database-steps-in-order))
-- [ ] **Logins**: Supabase → Authentication → turn **off** "Allow new users to sign up", then **Users → Add user** for each team member
+- [ ] **Logins**: Supabase → Authentication → turn **off** "Allow new users to sign up", add yourself under **Users → Add user**, set **URL Configuration → Site URL** to your app address, then invite everyone else from the app's **Team** page
 - [ ] **Backend functions**: deploy `chat`, `finder`, `notify`, `autopilot` with **Verify JWT off** ([section 4](#4-backend-functions))
 - [ ] **App**: add your Supabase URL and key to `.env`, run it, and deploy it ([section 5](#5-run-locally--deploy))
 - [ ] **Content**: fill in Offerings, Bot knowledge and Events ([section 9](#9-before-going-live))
@@ -85,7 +89,7 @@ About an hour in total. Each step links to the detail below.
 
 ## 3. Database steps, in order
 
-Supabase → **SQL Editor** → paste each file → **Run**. Always in this order. Every file is safe to run again.
+Supabase → **SQL Editor** → paste each file → **Run**. Always in this order. Every file is safe to run again (but see the note under the table about 020).
 
 | # | File | Adds |
 |---|---|---|
@@ -108,6 +112,10 @@ Supabase → **SQL Editor** → paste each file → **Run**. Always in this orde
 | 17 | `017_more_sources.sql` | Serper Maps, Apollo decision makers, CSV import |
 | 18 | `018_contact_rule_setup.sql` | Contact rule, free OpenStreetMap searches, Get started page |
 | 19 | `019_rate_limits.sql` | Per-IP limits on the public chatbot (stops spam leads) |
+| 20 | `020_team_roles.sql` | Admin / Rep roles, Team page, automatic lead sharing |
+| 21 | `021_email_performance.sql` | Email step tracking and the Email performance report |
+
+After 019–021, run `supabase/checks/verify_batch4.sql`: every row should say `ok = true`. **Don't re-run 001–018 after 020** (they reset security rules); if you do, run 020 again.
 
 ⚙️ **Schedule files:** run these *after* deploying the functions. First replace `YOUR-PROJECT-REF` (from your Supabase URL) and `YOUR-CRON-SECRET` (the same random text you save as the `CRON_SECRET` function secret) inside the file.
 
@@ -218,7 +226,10 @@ plinkmind-sales/
 │   │   ├── supabase.js        ← database connection, pipeline stages, date/₹ formatting
 │   │   ├── csv.js             ← every "Download CSV" button uses this
 │   │   ├── gmail.js           ← "Open in Gmail" links
-│   │   └── chatApi.js         ← talks to the chat function
+│   │   ├── chatApi.js         ← talks to the chat function
+│   │   ├── team.jsx           ← who is signed in, Admin / Rep, AdminOnly
+│   │   ├── leadFilters.js     ← Leads filters (owner, search…)
+│   │   └── emailStats.js      ← Email performance numbers and advice
 │   ├── components/            ← sidebar layout, modal, alerts, settings panels, CSV dialog
 │   ├── pages/                 ← one file per sidebar page
 │   ├── finder/
@@ -229,7 +240,8 @@ plinkmind-sales/
 │   ├── outreach/sequences.js  ← wording of the outreach messages
 │   └── marketing/             ← public /schools and /vr-lab-for-schools pages
 └── supabase/
-    ├── migrations/            ← database steps 001–019 (section 3)
+    ├── migrations/            ← database steps 001–021 (section 3)
+    ├── checks/                ← read-only queries to confirm a migration worked
     └── functions/             ← chat, finder, notify, autopilot (section 4); _shared/ = files copied into each
 
 tests/                         ← npm test (Node's built-in runner, no extra packages)
@@ -246,7 +258,9 @@ scripts/sync-shared.mjs        ← npm run sync:shared
 | Columns in the Opportunities CSV | `src/finder/opportunityData.js` → `opportunityColumns` |
 | Outreach messages | `src/outreach/sequences.js` |
 | Landing page text and headline test | `src/marketing/schoolsContent.js` |
-| Sidebar pages and order | `src/components/Layout.jsx` → `NAV` |
+| Sidebar pages and order | `src/components/Layout.jsx` → `NAV` (`admin: true` = admins only; also wrap the route in `<AdminOnly>` in `App.jsx` — a test checks this) |
+| Which function actions are admin-only | `ADMIN_ACTIONS` in `supabase/functions/finder/index.ts` and `autopilot/index.ts` |
+| Advice on Email performance | `src/lib/emailStats.js` → `emailHints` |
 | Kinds of organisations OpenStreetMap searches (schools, hospitals…) | `supabase/functions/finder/prospects.ts` → `OSM_KINDS` (and the same words in `src/finder/setupPlan.js`) |
 | The "Is everything working?" checks | `src/pages/GetStarted.jsx` → `buildStatus` |
 
@@ -264,6 +278,7 @@ scripts/sync-shared.mjs        ← npm run sync:shared
 | [`UPDATE-BATCH1.md`](UPDATE-BATCH1.md) | Tender PDFs, deadlines, AI double-check, proposals, daily / weekly emails |
 | [`UPDATE-BATCH2.md`](UPDATE-BATCH2.md) | Contact-only results, free OpenStreetMap client search, Get started, Sources page, Bot knowledge tabs |
 | [`UPDATE-BATCH3.md`](UPDATE-BATCH3.md) | Security hardening, chatbot spam limits, tests, two contact-detection fixes |
+| [`UPDATE-BATCH4.md`](UPDATE-BATCH4.md) | Team roles, lead sharing, bulk actions, email performance |
 
 ---
 
