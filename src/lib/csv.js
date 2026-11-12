@@ -13,7 +13,8 @@
 //     can't run as a spreadsheet formula (phone numbers like +91… are kept)
 // ─────────────────────────────────────────────────────────────
 
-const FORMULA_START = /^[=@\t\r]|^[+-](?![\d\s()]*$)/;
+// a leading + or - is only allowed when the rest is a plain number / phone (+91-98290-12345)
+const FORMULA_START = /^[=@\t\r]|^[+-](?![\d\s()-]*$)/;
 
 /** One CSV cell: quoted, escaped and safe to open in a spreadsheet. */
 export function csvCell(value) {

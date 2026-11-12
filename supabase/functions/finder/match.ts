@@ -113,8 +113,11 @@ export function scoreItem(title: string, summary: string, offerings: any[], hint
 }
 
 // Business contacts published in the post itself
+// addresses that are never a real contact: system senders, placeholders, image names like logo@2x.png
+const JUNK_EMAIL = /(example\.|noreply|no-reply|donotreply|\.(png|jpe?g|gif|webp|svg|css|js)$)/;
+
 export function extractContacts(text: string): { email: string | null; phone: string | null } {
-  const email = text.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/)?.[0]?.toLowerCase() ?? null;
+  const email = (text.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) ?? []).map((e) => e.toLowerCase()).find((e) => !JUNK_EMAIL.test(e)) ?? null;
   const m = text.replace(/[()]/g, " ").match(/(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/);
-  return { email: email && !/example\.|noreply|no-reply/.test(email) ? email : null, phone: m ? m[0].replace(/[\s-]/g, "") : null };
+  return { email, phone: m ? m[0].replace(/[\s-]/g, "") : null };
 }

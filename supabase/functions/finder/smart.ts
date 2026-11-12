@@ -85,7 +85,7 @@ export function extractBudget(text: string): string | null {
 
 export function extractEmail(text: string): string | null {
   const all = String(text ?? "").match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) ?? [];
-  return all.map((e) => e.toLowerCase()).find((e) => !/example\.|noreply|no-reply|donotreply|support@nic|helpdesk|webmaster|cppp-nic/.test(e)) ?? null;
+  return all.map((e) => e.toLowerCase()).find((e) => !/example\.|noreply|no-reply|donotreply|support@nic|helpdesk|webmaster|cppp-nic|\.(png|jpe?g|gif|webp|svg|css|js)$/.test(e)) ?? null;
 }
 
 // ───────────── tender documents (PDF) ─────────────
