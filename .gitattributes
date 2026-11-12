@@ -1,0 +1,8 @@
+# Keep line endings as LF in the repo on every computer (stops Windows from
+# showing every file as "modified" when nothing really changed).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.pdf binary
