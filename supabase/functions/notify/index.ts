@@ -11,6 +11,7 @@
 //   { action: "weekly" }  → cron Monday 9 am (or "Send report now"): weekly report email + CSV backup of leads
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { isCronRequest, withCors } from "./security.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -284,12 +285,12 @@ async function weekly(force = false) {
   return { ok: true, sent_to: to, leads_in_backup: all?.length ?? 0 };
 }
 
-Deno.serve(async (req) => {
+Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
     const body = await req.json().catch(() => ({}));
-    const isCron = !!CRON_SECRET && req.headers.get("x-cron-secret") === CRON_SECRET;
+    const isCron = isCronRequest(req, CRON_SECRET);
 
     if (body?.action === "daily" || body?.action === "weekly") {
       if (!isCron && !(await userEmail(req))) return json({ error: "not allowed" }, 401);
@@ -320,4 +321,4 @@ Deno.serve(async (req) => {
     console.error(e);
     return json({ error: e instanceof Error ? e.message : "server error" }, 500);
   }
-});
+}));

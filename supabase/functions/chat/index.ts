@@ -13,6 +13,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { BTN, botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
 import { aiChat, loadAIConfig } from "./ai.ts";
 import { addToGoogleCalendar, b64, makeIcs, meetingLink } from "./extras.ts";
+import { clientIp, withCors } from "./security.ts";
 import { type Incoming, metaPayloads, type OutReply, parseWebhook, sendMeta, sendWhatsApp, validSignature, waPayloads } from "./channels.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
@@ -27,6 +28,23 @@ const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
 
 const MAX_MSG_LEN = 2000;
 const MAX_MSGS_PER_MINUTE = 10;
+// per IP address, so inventing new visitor ids doesn't get around the limits
+const IP_MSGS_PER_MINUTE = 30;
+const IP_NEW_CHATS_PER_10_MIN = 8;
+const IP_VIEWS_PER_MINUTE = 60;
+
+class RateLimited extends Error {}
+
+// true while the caller is within the limit. If 019_rate_limits.sql hasn't
+// been run yet, the check is skipped so the chatbot keeps working.
+async function rateOk(bucket: string, max: number, windowSeconds: number): Promise<boolean> {
+  const { data, error } = await db.rpc("rate_hit", { p_bucket: bucket, p_max: max, p_window_seconds: windowSeconds });
+  if (error) {
+    console.warn("[rate] check skipped:", error.message);
+    return true;
+  }
+  return data !== false;
+}
 const STAGE_ORDER = ["new", "qualified", "demo_booked", "proposal", "won", "lost"];
 
 function json(body: unknown, status = 200) {
@@ -46,9 +64,10 @@ async function findConversation(visitorId: string) {
   return data;
 }
 
-async function getOrCreateConversation(visitorId: string, pageUrl?: string) {
+async function getOrCreateConversation(visitorId: string, pageUrl?: string, ip?: string) {
   const existing = await findConversation(visitorId);
   if (existing) return existing;
+  if (ip && !(await rateOk(`chat:conv:${ip}`, IP_NEW_CHATS_PER_10_MIN, 600))) throw new RateLimited();
   const { data, error } = await db
     .from("conversations")
     .insert({ visitor_id: visitorId, page_url: typeof pageUrl === "string" ? pageUrl.slice(0, 500) : null })
@@ -493,7 +512,7 @@ async function teamSendSocial(req: Request, body: any) {
 }
 
 // ───────────── HTTP handler ─────────────
-Deno.serve(async (req) => {
+Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
 
   // Meta checks the webhook address once: answer with its challenge when the verify token matches
@@ -519,12 +538,13 @@ Deno.serve(async (req) => {
     if (body?.action === "team_send") return await teamSendSocial(req, body);
 
     const { action, visitor_id, message, page_url, since } = body ?? {};
+    const ip = clientIp(req);
     if (typeof visitor_id !== "string" || !/^[\w-]{8,100}$/.test(visitor_id)) {
       return json({ error: "invalid visitor_id" }, 400);
     }
 
     if (action === "init") {
-      const conv = await getOrCreateConversation(visitor_id, page_url);
+      const conv = await getOrCreateConversation(visitor_id, page_url, ip);
       let msgs = await listMessages(conv.id);
       if (!msgs.length) {
         await addBotReply(conv.id, greetingReply(await loadKnowledge()));
@@ -542,8 +562,9 @@ Deno.serve(async (req) => {
     if (action === "send") {
       const text = typeof message === "string" ? message.trim().slice(0, MAX_MSG_LEN) : "";
       if (!text) return json({ error: "empty message" }, 400);
+      if (!(await rateOk(`chat:msg:${ip}`, IP_MSGS_PER_MINUTE, 60))) return json({ error: "Too many messages. Please wait a minute." }, 429);
 
-      const conv = await getOrCreateConversation(visitor_id, page_url);
+      const conv = await getOrCreateConversation(visitor_id, page_url, ip);
 
       const { count } = await db
         .from("messages")
@@ -565,6 +586,7 @@ Deno.serve(async (req) => {
     if (action === "view") {
       const path = typeof body?.path === "string" ? body.path.slice(0, 100) : "";
       if (!/^\/[\w\-\/]*$/.test(path)) return json({ error: "invalid path" }, 400);
+      if (!(await rateOk(`chat:view:${ip}`, IP_VIEWS_PER_MINUTE, 60))) return json({ ok: true });
       const variant = typeof body?.variant === "string" && /^[a-z]$/.test(body.variant) ? body.variant : null;
       const { count } = await db
         .from("page_views")
@@ -591,7 +613,7 @@ Deno.serve(async (req) => {
       if (name.length < 2) return json({ error: "Please enter your name." }, 400);
       if (!contact.phone && !contact.email) return json({ error: "Please enter a valid phone number or email." }, 400);
 
-      const conv = await getOrCreateConversation(visitor_id, page_url);
+      const conv = await getOrCreateConversation(visitor_id, page_url, ip);
       const { count } = await db
         .from("messages")
         .select("id", { count: "exact", head: true })
@@ -632,7 +654,8 @@ Deno.serve(async (req) => {
 
     return json({ error: "unknown action" }, 400);
   } catch (e) {
+    if (e instanceof RateLimited) return json({ error: "Too many new chats from your network. Please try again in a few minutes." }, 429);
     console.error(e);
     return json({ error: "server error" }, 500);
   }
-});
+}));

@@ -12,13 +12,14 @@
 //
 // Actions (POST JSON):
 //   { action: "run" }                                    → cron or logged-in user
-//   ?action=inbound&key=CRON_SECRET  (Brevo webhook body)  → Brevo inbound parsing
+//   ?action=inbound&key=<key derived from CRON_SECRET>  (Brevo webhook body)  → Brevo inbound parsing
 //   { action: "add_reply", conversation_id, text }       → logged-in user pasted the client's reply
 //   { action: "team_send", conversation_id, text }       → logged-in user replies by email from the Inbox
 //   { action: "save_ai_key", key }  { action: "test_ai" }  { action: "connect_replies" }  → logged-in user
 // deno-lint-ignore-file no-explicit-any
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { isCronRequest, validWebhookKey, webhookKey, withCors } from "./security.ts";
 import { aiChat, loadAIConfig, parseJsonLoose, type AIConfig } from "./ai.ts";
 import {
   addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar,
@@ -648,7 +649,7 @@ async function connectReplies() {
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) return { error: "Enter a reply domain first, e.g. reply.plinkmind.world, and Save settings." };
   if (!BREVO_API_KEY) return { error: "Add the BREVO_API_KEY secret in Supabase first." };
   if (!CRON_SECRET) return { error: "Add the CRON_SECRET secret in Supabase first." };
-  const url = `${SUPABASE_URL}/functions/v1/autopilot?action=inbound&key=${encodeURIComponent(CRON_SECRET)}`;
+  const url = `${SUPABASE_URL}/functions/v1/autopilot?action=inbound&key=${await webhookKey(CRON_SECRET, "inbound")}`;
   const res = await fetch("https://api.brevo.com/v3/webhooks", {
     method: "POST",
     headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
@@ -738,7 +739,7 @@ async function brevoEvent(body: any) {
 async function connectTracking() {
   if (!BREVO_API_KEY) return { error: "Add the BREVO_API_KEY secret in Supabase first." };
   if (!CRON_SECRET) return { error: "Add the CRON_SECRET secret in Supabase first." };
-  const url = `${SUPABASE_URL}/functions/v1/autopilot?action=brevo_event&key=${encodeURIComponent(CRON_SECRET)}`;
+  const url = `${SUPABASE_URL}/functions/v1/autopilot?action=brevo_event&key=${await webhookKey(CRON_SECRET, "brevo_event")}`;
   const res = await fetch("https://api.brevo.com/v3/webhooks", {
     method: "POST",
     headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
@@ -757,7 +758,7 @@ async function userOf(req: Request): Promise<string | null> {
   return data?.user?.email ?? (data?.user ? "team" : null);
 }
 
-Deno.serve(async (req) => {
+Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
@@ -766,7 +767,7 @@ Deno.serve(async (req) => {
 
     // Brevo inbound parsing (secret in the webhook address)
     if (q.get("action") === "inbound") {
-      if (!CRON_SECRET || q.get("key") !== CRON_SECRET) return json({ error: "not allowed" }, 401);
+      if (!(await validWebhookKey(q.get("key"), CRON_SECRET, "inbound"))) return json({ error: "not allowed" }, 401);
       const work = inbound(body).catch((e) => console.error("inbound", e));
       if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) {
         EdgeRuntime.waitUntil(work); // answer Brevo at once; the AI may take a while
@@ -776,11 +777,11 @@ Deno.serve(async (req) => {
     }
     // Brevo email events: opened, clicked, bounced
     if (q.get("action") === "brevo_event") {
-      if (!CRON_SECRET || q.get("key") !== CRON_SECRET) return json({ error: "not allowed" }, 401);
+      if (!(await validWebhookKey(q.get("key"), CRON_SECRET, "brevo_event"))) return json({ error: "not allowed" }, 401);
       return json(await brevoEvent(body));
     }
 
-    const isCron = !!CRON_SECRET && req.headers.get("x-cron-secret") === CRON_SECRET;
+    const isCron = isCronRequest(req, CRON_SECRET);
     if (body?.action === "run" && isCron) return json(await run());
     if (body?.action === "score_leads" && isCron) return json(await scoreLeads(null));
 
@@ -867,4 +868,4 @@ Deno.serve(async (req) => {
     console.error(e);
     return json({ error: e instanceof Error ? e.message : "server error" }, 500);
   }
-});
+}));

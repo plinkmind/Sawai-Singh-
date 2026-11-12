@@ -24,6 +24,7 @@
 //   { action: "save_secret", source_id, secret }    → store / remove an API key for an API source (team member)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { isCronRequest, withCors } from "./security.ts";
 import { fetchFeed, fetchFreelancer, type FoundItem } from "./feeds.ts";
 import { extractContacts, scoreItem } from "./match.ts";
 import { wantedSources } from "./auto.ts";
@@ -53,7 +54,7 @@ const PDF_UA = "Mozilla/5.0 (compatible; PlinkMindBot/1.0; +https://plinkmind.wo
 
 // Only the scheduler (secret header) or a signed-in team member may call this
 async function allowed(req: Request): Promise<boolean> {
-  if (CRON_SECRET && req.headers.get("x-cron-secret") === CRON_SECRET) return true;
+  if (isCronRequest(req, CRON_SECRET)) return true;
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!token) return false;
   const { data } = await db.auth.getUser(token);
@@ -750,7 +751,7 @@ async function run() {
   return { added, leads: leadsMade, no_contact: noContact, require_contact: requireContact, ai_dismissed: aiDismissed, ai_used: !!ai, report, sync, prospects };
 }
 
-Deno.serve(async (req) => {
+Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   if (!(await allowed(req))) return json({ error: "not allowed" }, 401);
@@ -835,4 +836,4 @@ Deno.serve(async (req) => {
     console.error(e);
     return json({ error: e instanceof Error ? e.message : "server error" }, 500);
   }
-});
+}));

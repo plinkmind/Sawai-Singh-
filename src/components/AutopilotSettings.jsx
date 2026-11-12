@@ -184,7 +184,10 @@ export default function AutopilotSettings() {
         <div className="field">
           <span>Email open tracking</span>
           <div className="small">{s.tracking_connected
-            ? <span className="green-text"><CheckCircle2 size={13} className="inline-icon" /> On — "Email opened" shows on opportunities</span>
+            ? <>
+                <span className="green-text"><CheckCircle2 size={13} className="inline-icon" /> On — "Email opened" shows on opportunities</span>{' '}
+                <button type="button" className="btn sm" onClick={connectTracking} disabled={!!busy} title="Gives Brevo the latest webhook address">{busy === 'tracking' ? 'Reconnecting…' : 'Reconnect'}</button>
+              </>
             : <button type="button" className="btn sm" onClick={connectTracking} disabled={!!busy}>{busy === 'tracking' ? 'Turning on…' : 'Turn on open tracking'}</button>}</div>
         </div>
       </div>
