@@ -11,7 +11,7 @@
 //   { action: "weekly" }  → cron Monday 9 am (or "Send report now"): weekly report email + CSV backup of leads
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { isCronRequest, withCors } from "./security.ts";
+import { ADMIN_ONLY, isCronRequest, teamUser, withCors } from "./security.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -61,10 +61,27 @@ async function brevo(to: string[], subject: string, text: string, s: Record<stri
 }
 
 async function userEmail(req: Request): Promise<string | null> {
-  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!token) return null;
-  const { data } = await db.auth.getUser(token);
-  return data?.user?.email ?? (data?.user ? "team" : null);
+  return (await teamUser(db, req))?.email ?? null;
+}
+
+// ───────────── Team: invite a new member (admin) ─────────────
+// Supabase emails them a link to set a password. They start with the role chosen here.
+// deno-lint-ignore no-explicit-any
+async function inviteMember(body: any): Promise<{ ok: true; email: string } | { error: string }> {
+  const email = String(body.email ?? "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: "Enter a valid email address." };
+  const role = body.role === "admin" ? "admin" : "rep";
+  const name = String(body.name ?? "").trim().slice(0, 80) || null;
+  const { data, error } = await db.auth.admin.inviteUserByEmail(email, SITE_URL ? { redirectTo: SITE_URL } : undefined);
+  if (error) {
+    return { error: /already|registered|exists/i.test(error.message) ? "That email already has a login — change their role in the list." : error.message };
+  }
+  const uid = data?.user?.id;
+  if (uid) {
+    const { error: e2 } = await db.from("team_members").upsert({ user_id: uid, email, role, name, active: true });
+    if (e2) return { error: `Invited, but could not save the role: ${e2.message}. Run 020_team_roles.sql.` };
+  }
+  return { ok: true, email };
 }
 
 // ───────────── Send a message to an opportunity ─────────────
@@ -90,7 +107,9 @@ async function sendOpportunityEmail(body: any, sentBy: string) {
   if (!opp) return { error: "Opportunity not found." };
 
   const providerId = await brevo([to], subject, text, s);
-  await db.from("email_log").insert({ to_email: to, subject, kind: "opportunity", opportunity_id: opp.id, sent_by: sentBy, provider_id: providerId });
+  const row = { to_email: to, subject, kind: "opportunity", step: "manual", opportunity_id: opp.id, sent_by: sentBy, provider_id: providerId };
+  const { error: logErr } = await db.from("email_log").insert(row);
+  if (logErr && /step/i.test(logErr.message)) { const { step: _s, ...rest } = row; await db.from("email_log").insert(rest); }
 
   // the opportunity becomes a lead in the pipeline (or updates the one already linked)
   let leadId = opp.lead_id;
@@ -302,8 +321,15 @@ Deno.serve(withCors(async (req) => {
       return json(await reminders());
     }
 
-    const user = await userEmail(req);
-    if (!user) return json({ error: "not allowed" }, 401);
+    const member = await teamUser(db, req);
+    if (!member) return json({ error: "not allowed" }, 401);
+    const user = member.email;
+
+    if (body?.action === "invite_member") {
+      if (member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
+      const r = await inviteMember(body);
+      return json(r, "error" in r ? 400 : 200);
+    }
 
     if (body?.action === "send_opportunity_email") {
       const r = await sendOpportunityEmail(body, user);

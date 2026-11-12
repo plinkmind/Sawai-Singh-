@@ -24,7 +24,7 @@
 //   { action: "save_secret", source_id, secret }    → store / remove an API key for an API source (team member)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { isCronRequest, withCors } from "./security.ts";
+import { ADMIN_ONLY, isCronRequest, teamUser, withCors } from "./security.ts";
 import { fetchFeed, fetchFreelancer, type FoundItem } from "./feeds.ts";
 import { extractContacts, scoreItem } from "./match.ts";
 import { wantedSources } from "./auto.ts";
@@ -52,14 +52,14 @@ const AI_CHECKS_PER_RUN = 15; // new matches double-checked by the AI per run
 const budgetLeft = { pdf: PDFS_PER_RUN, ai: AI_CHECKS_PER_RUN };
 const PDF_UA = "Mozilla/5.0 (compatible; PlinkMindBot/1.0; +https://plinkmind.world)";
 
-// Only the scheduler (secret header) or a signed-in team member may call this
-async function allowed(req: Request): Promise<boolean> {
-  if (isCronRequest(req, CRON_SECRET)) return true;
-  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!token) return false;
-  const { data } = await db.auth.getUser(token);
-  return !!data?.user;
+// Only the scheduler (secret header) or an active team member may call this
+async function caller(req: Request): Promise<{ cron: boolean; role: "admin" | "rep" } | null> {
+  if (isCronRequest(req, CRON_SECRET)) return { cron: true, role: "admin" };
+  const u = await teamUser(db, req);
+  return u ? { cron: false, role: u.role } : null;
 }
+// changes to setup that only an admin may make
+const ADMIN_ACTIONS = new Set(["save_secret", "import_site"]);
 
 const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
 const normTitle = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().slice(0, 200);
@@ -754,10 +754,12 @@ async function run() {
 Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
-  if (!(await allowed(req))) return json({ error: "not allowed" }, 401);
+  const who = await caller(req);
+  if (!who) return json({ error: "not allowed" }, 401);
 
   try {
     const body = await req.json().catch(() => ({}));
+    if (ADMIN_ACTIONS.has(body?.action) && who.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
     if (body?.action === "run") return json(await run());
 
     if (body?.action === "sync") {

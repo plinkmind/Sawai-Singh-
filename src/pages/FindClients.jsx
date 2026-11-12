@@ -6,6 +6,7 @@ import { invokeFn } from '../components/AutopilotSettings';
 import { SecretField } from '../components/ChannelsSettings';
 
 import { ideasFor } from '../finder/setupPlan';
+import { useTeam } from '../lib/team';
 
 const STATUS = {
   verified: { cls: 'on-tag', text: 'Verified email' },
@@ -64,6 +65,7 @@ function csvToRows(text) {
 }
 
 export default function FindClients() {
+  const { isAdmin } = useTeam();
   const [searches, setSearches] = useState([]);
   const [offerings, setOfferings] = useState([]);
   const [settings, setSettings] = useState({});
@@ -261,7 +263,7 @@ export default function FindClients() {
 
       <ImportList offerings={offerings} />
 
-      <div className="card">
+      {isAdmin && (<div className="card">
         <h2 className="card-title"><KeyRound size={16} className="inline-icon" /> Keys</h2>
         <div className="form-grid">
           <SecretField name="serper_key" label="Serper API key (free, no card)" has={has.serper_key} placeholder="From serper.dev → API key" onSaved={load} />
@@ -287,7 +289,7 @@ export default function FindClients() {
           Setup steps: <b>SETUP-CLIENT-FINDER.md</b>. Google Maps is only used to find organisations; per Google&apos;s terms the app keeps only the place ID,
           and everything else comes from the organisation&apos;s own website. <a className="link" href="https://developers.google.com/maps/billing-and-pricing/pricing" target="_blank" rel="noreferrer">Google pricing <ExternalLink size={11} className="inline-icon" /></a>
         </p>
-      </div>
+      </div>)}
     </div>
   );
 }

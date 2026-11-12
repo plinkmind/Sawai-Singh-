@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { supabase, SUPABASE_URL } from './lib/supabase';
 import Layout from './components/Layout';
 import Login from './pages/Login';
+import { AdminOnly, TeamProvider } from './lib/team';
 
 // Each page is loaded only when it's opened, so the public chat widget and
 // landing pages stay small and fast for website visitors.
@@ -20,6 +21,8 @@ const Offerings = lazy(() => import('./pages/Offerings'));
 const Events = lazy(() => import('./pages/Events'));
 const Knowledge = lazy(() => import('./pages/Knowledge'));
 const WidgetSetup = lazy(() => import('./pages/WidgetSetup'));
+const Team = lazy(() => import('./pages/Team'));
+const EmailPerformance = lazy(() => import('./pages/EmailPerformance'));
 const SavePost = lazy(() => import('./pages/SavePost'));
 const Proposal = lazy(() => import('./pages/Proposal'));
 // public pages (no login)
@@ -50,6 +53,7 @@ export default function App() {
   }
 
   return (
+    <TeamProvider session={session}>
     <Suspense fallback={<PageLoading />}>
     <Routes>
       {/* public: embedded in plinkmind.world via widget.js */}
@@ -73,20 +77,23 @@ export default function App() {
           <Route path="leads" element={<Leads />} />
           <Route path="outreach" element={<Outreach />} />
           <Route path="insights" element={<Insights />} />
-          <Route path="setup" element={<GetStarted />} />
+          <Route path="email-performance" element={<EmailPerformance />} />
+          <Route path="team" element={<AdminOnly><Team /></AdminOnly>} />
+          <Route path="setup" element={<AdminOnly><GetStarted /></AdminOnly>} />
           <Route path="opportunities" element={<Opportunities />} />
-          <Route path="sources" element={<Sources />} />
+          <Route path="sources" element={<AdminOnly><Sources /></AdminOnly>} />
           <Route path="find-clients" element={<FindClients />} />
           <Route path="calls" element={<Calls />} />
-          <Route path="offerings" element={<Offerings />} />
-          <Route path="events" element={<Events />} />
-          <Route path="knowledge" element={<Knowledge />} />
-          <Route path="widget" element={<WidgetSetup />} />
+          <Route path="offerings" element={<AdminOnly><Offerings /></AdminOnly>} />
+          <Route path="events" element={<AdminOnly><Events /></AdminOnly>} />
+          <Route path="knowledge" element={<AdminOnly><Knowledge /></AdminOnly>} />
+          <Route path="widget" element={<AdminOnly><WidgetSetup /></AdminOnly>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
         </>
       )}
     </Routes>
     </Suspense>
+    </TeamProvider>
   );
 }

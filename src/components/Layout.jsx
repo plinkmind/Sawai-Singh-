@@ -2,23 +2,26 @@ import { Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, MessagesSquare, KanbanSquare, Send, TrendingUp, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
-  Radar, PhoneCall, Building2, Rocket, Rss,
+  Radar, PhoneCall, Building2, Rocket, Rss, Users, MailCheck,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import Logo from '../components/Logo';
 import AlertToasts, { useAlerts } from './AlertToasts';
+import { useTeam } from '../lib/team';
 
 // Sidebar, grouped by what you're doing. Add a page here and in App.jsx.
+// admin: true → only admins see it (reps sell; admins set things up).
 const NAV = [
   { section: 'Overview', items: [
-    { to: '/setup', label: 'Get started', icon: Rocket, badge: 'setup' },
+    { to: '/setup', label: 'Get started', icon: Rocket, badge: 'setup', admin: true },
     { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
     { to: '/insights', label: 'Insights', icon: TrendingUp },
+    { to: '/email-performance', label: 'Email performance', icon: MailCheck },
   ] },
   { section: 'Prospecting', items: [
     { to: '/opportunities', label: 'Opportunities', icon: Radar, badge: 'opps' },
     { to: '/find-clients', label: 'Find clients', icon: Building2 },
-    { to: '/sources', label: 'Sources', icon: Rss },
+    { to: '/sources', label: 'Sources', icon: Rss, admin: true },
     { to: '/outreach', label: 'Outreach', icon: Send },
   ] },
   { section: 'Sell', items: [
@@ -27,10 +30,11 @@ const NAV = [
     { to: '/leads', label: 'Leads pipeline', icon: KanbanSquare },
   ] },
   { section: 'Setup', items: [
-    { to: '/offerings', label: 'Offerings', icon: Boxes },
-    { to: '/events', label: 'Events', icon: CalendarDays },
-    { to: '/knowledge', label: 'Bot knowledge', icon: BookOpen },
-    { to: '/widget', label: 'Website widget', icon: Code2 },
+    { to: '/team', label: 'Team', icon: Users, admin: true },
+    { to: '/offerings', label: 'Offerings', icon: Boxes, admin: true },
+    { to: '/events', label: 'Events', icon: CalendarDays, admin: true },
+    { to: '/knowledge', label: 'Bot knowledge', icon: BookOpen, admin: true },
+    { to: '/widget', label: 'Website widget', icon: Code2, admin: true },
   ] },
 ];
 
@@ -39,6 +43,10 @@ export default function Layout({ session }) {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const { toasts, dismiss } = useAlerts();
+  const { me, isAdmin, ready, rolesOn } = useTeam();
+  const nav = NAV
+    .map((g) => ({ ...g, items: g.items.filter((i) => isAdmin || !i.admin) }))
+    .filter((g) => g.items.length);
 
   useEffect(() => {
     const load = async () => {
@@ -76,7 +84,7 @@ export default function Layout({ session }) {
           <button className="icon-btn only-mobile" onClick={() => setOpen(false)}><X size={18} /></button>
         </div>
         <nav>
-          {NAV.map(({ section, items }) => (
+          {nav.map(({ section, items }) => (
             <div key={section} className="nav-group">
               <div className="nav-section">{section}</div>
               {items.map(({ to, label, icon: Icon, end, badge }) => (
@@ -91,7 +99,10 @@ export default function Layout({ session }) {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <div className="user-email" title={session.user.email}>{session.user.email}</div>
+          <div className="user-email" title={session.user.email}>
+            {me?.name || session.user.email}
+            {rolesOn && <span className={`role-chip ${isAdmin ? 'admin' : ''}`}>{isAdmin ? 'Admin' : 'Rep'}</span>}
+          </div>
           <button className="nav-item" onClick={() => supabase.auth.signOut()}>
             <LogOut size={18} /><span>Sign out</span>
           </button>
@@ -102,7 +113,16 @@ export default function Layout({ session }) {
           <button className="icon-btn" onClick={() => setOpen(true)}><Menu size={20} /></button>
           <strong>PlinkMind Sales</strong>
         </div>
-        <Suspense fallback={<div className="page muted">Loading…</div>}><Outlet /></Suspense>
+        {ready && rolesOn && !me?.active ? (
+          <div className="page">
+            <div className="card narrow">
+              <h2>Your access is turned off</h2>
+              <p className="muted">An admin has turned off your account on the Team page. Ask them to turn it back on.</p>
+            </div>
+          </div>
+        ) : (
+          <Suspense fallback={<div className="page muted">Loading…</div>}><Outlet /></Suspense>
+        )}
       </main>
       <AlertToasts toasts={toasts} onDismiss={dismiss} onOpen={(t) => { dismiss(t.id); if (t.link) navigate(t.link); }} />
     </div>

@@ -71,3 +71,25 @@ export function clientIp(req: Request): string {
   if (fwd) return fwd.split(",")[0].trim().slice(0, 64);
   return (req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? "unknown").trim().slice(0, 64);
 }
+
+// ───────────── team members ─────────────
+export type TeamUser = { id: string; email: string; role: "admin" | "rep" };
+
+// The signed-in team member behind a request, or null.
+// Turned-off members get null. Before 020_team_roles.sql is run, every
+// signed-in user counts as an admin (the old behaviour), so nothing breaks.
+// deno-lint-ignore no-explicit-any
+export async function teamUser(db: any, req: Request): Promise<TeamUser | null> {
+  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const { data } = await db.auth.getUser(token);
+  const u = data?.user;
+  if (!u) return null;
+  const email = String(u.email ?? "team").toLowerCase();
+  const { data: m, error } = await db.from("team_members").select("role, active").eq("user_id", u.id).maybeSingle();
+  if (error) return { id: u.id, email, role: "admin" };
+  if (!m || !m.active) return null;
+  return { id: u.id, email, role: m.role === "admin" ? "admin" : "rep" };
+}
+
+export const ADMIN_ONLY = "Only an admin can change this. Ask an admin on the Team page.";

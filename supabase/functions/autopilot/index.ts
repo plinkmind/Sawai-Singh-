@@ -19,7 +19,7 @@
 // deno-lint-ignore-file no-explicit-any
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { isCronRequest, validWebhookKey, webhookKey, withCors } from "./security.ts";
+import { ADMIN_ONLY, isCronRequest, teamUser, validWebhookKey, webhookKey, withCors } from "./security.ts";
 import { aiChat, loadAIConfig, parseJsonLoose, type AIConfig } from "./ai.ts";
 import {
   addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar,
@@ -265,7 +265,7 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
       const sent = await brevoSend(s, { to: email, subject: mail.subject, text: mail.text, replyTo: replyAddress(s, token) });
       await addMessage(conv.id, "bot", mail.text, { email: true, subject: mail.subject, test: sent.testMode || undefined });
       await db.from("conversations").update({ last_email_id: sent.id || null, unread: false }).eq("id", conv.id);
-      await db.from("email_log").insert({ to_email: email, subject: mail.subject, kind: "autopilot", opportunity_id: opp.id, sent_by: "autopilot", provider_id: sent.id });
+      await logEmail({ to_email: email, subject: mail.subject, kind: "autopilot", step: "first", opportunity_id: opp.id, sent_by: "autopilot", provider_id: sent.id });
       const now = new Date(Date.now()).toISOString();
       await db.from("opportunities").update({ status: "contacted", bot_stage: "emailed", conversation_id: conv.id, sent_at: now, bot_last_at: now, followups: 0 }).eq("id", opp.id);
       out.emailed++;
@@ -314,7 +314,7 @@ async function followUps(s: any, k: any, budget: { left: number }, out: any) {
       const sent = await brevoSend(s, { to: conv.contact_email, subject, text, replyTo: replyAddress(s, conv.email_token), inReplyTo: conv.last_email_id });
       await addMessage(conv.id, "bot", text, { email: true, subject, followup: true });
       await db.from("conversations").update({ unread: false }).eq("id", conv.id);
-      await db.from("email_log").insert({ to_email: conv.contact_email, subject, kind: "autopilot", opportunity_id: opp.id, sent_by: "autopilot", provider_id: sent.id });
+      await logEmail({ to_email: conv.contact_email, subject, kind: "autopilot", step: "followup", opportunity_id: opp.id, sent_by: "autopilot", provider_id: sent.id });
       out.followups++;
       budget.left--;
     } catch (e) {
@@ -469,7 +469,7 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
     const sent = await brevoSend(s, { to: who, subject, text: reply, replyTo: replyAddress(s, conv.email_token), inReplyTo: raw.messageId ?? conv.last_email_id, attachments });
     await addMessage(conv.id, "bot", reply, { email: true, subject, by: d.by });
     await db.from("conversations").update({ unread: d.intent === "human" }).eq("id", conv.id);
-    await db.from("email_log").insert({ to_email: who, subject, kind: "autopilot", opportunity_id: opp?.id ?? null, sent_by: "autopilot", provider_id: sent.id });
+    await logEmail({ to_email: who, subject, kind: "autopilot", step: "reply", opportunity_id: opp?.id ?? null, sent_by: "autopilot", provider_id: sent.id });
   };
   const setOpp = (patch: any) => (opp ? db.from("opportunities").update({ bot_last_at: new Date(Date.now()).toISOString(), ...patch }).eq("id", opp.id) : Promise.resolve());
 
@@ -617,7 +617,7 @@ async function teamSend(body: any, user: string) {
   const sent = await brevoSend(s, { to: conv.contact_email, subject, text, replyTo: replyAddress(s, conv.email_token), inReplyTo: conv.last_email_id });
   await db.from("messages").insert({ conversation_id: conv.id, role: "agent", content: text, meta: { email: true, subject, by: user } });
   await db.from("conversations").update({ status: "human", unread: false, last_message_at: new Date(Date.now()).toISOString() }).eq("id", conv.id);
-  await db.from("email_log").insert({ to_email: conv.contact_email, subject, kind: "autopilot", opportunity_id: conv.opportunity_id, sent_by: user, provider_id: sent.id });
+  await logEmail({ to_email: conv.contact_email, subject, kind: "autopilot", step: "manual", opportunity_id: conv.opportunity_id, sent_by: user, provider_id: sent.id });
   return { ok: true, test_mode: sent.testMode };
 }
 
@@ -751,12 +751,19 @@ async function connectTracking() {
   return { ok: true };
 }
 
-async function userOf(req: Request): Promise<string | null> {
-  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!token) return null;
-  const { data } = await db.auth.getUser(token);
-  return data?.user?.email ?? (data?.user ? "team" : null);
+// Every sent sales email is logged with its step (first | followup | reply | manual)
+// for Email performance. If 021_email_performance.sql isn't run yet, it's logged without the step.
+// deno-lint-ignore no-explicit-any
+async function logEmail(row: Record<string, any>) {
+  const { error } = await db.from("email_log").insert(row);
+  if (error && /step/i.test(error.message)) {
+    const { step: _step, ...rest } = row;
+    await db.from("email_log").insert(rest);
+  }
 }
+
+// changes to setup that only an admin may make
+const ADMIN_ACTIONS = new Set(["save_ai_key", "save_secret", "connect_tracking", "connect_replies", "test_calendar"]);
 
 Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -785,8 +792,10 @@ Deno.serve(withCors(async (req) => {
     if (body?.action === "run" && isCron) return json(await run());
     if (body?.action === "score_leads" && isCron) return json(await scoreLeads(null));
 
-    const user = await userOf(req);
-    if (!user) return json({ error: "not allowed" }, 401);
+    const member = await teamUser(db, req);
+    if (!member) return json({ error: "not allowed" }, 401);
+    if (ADMIN_ACTIONS.has(body?.action) && member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
+    const user = member.email;
 
     switch (body?.action) {
       case "run":

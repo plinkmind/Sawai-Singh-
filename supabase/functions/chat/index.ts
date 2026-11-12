@@ -13,7 +13,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { BTN, botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
 import { aiChat, loadAIConfig } from "./ai.ts";
 import { addToGoogleCalendar, b64, makeIcs, meetingLink } from "./extras.ts";
-import { clientIp, withCors } from "./security.ts";
+import { clientIp, teamUser, withCors } from "./security.ts";
 import { type Incoming, metaPayloads, type OutReply, parseWebhook, sendMeta, sendWhatsApp, validSignature, waPayloads } from "./channels.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
@@ -493,9 +493,8 @@ async function metaWebhook(req: Request, raw: string) {
 
 // a team member replies from the Inbox → sent on the person's app
 async function teamSendSocial(req: Request, body: any) {
-  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  const { data: u } = token ? await db.auth.getUser(token) : { data: null };
-  if (!u?.user) return json({ error: "not allowed" }, 401);
+  const member = await teamUser(db, req);
+  if (!member) return json({ error: "not allowed" }, 401);
   const text = String(body.text ?? "").trim().slice(0, 4000);
   if (!text) return json({ error: "Write a message first." }, 400);
   const { data: conv } = await db.from("conversations").select("*").eq("id", body.conversation_id).maybeSingle();
@@ -506,7 +505,7 @@ async function teamSendSocial(req: Request, body: any) {
   } catch (e) {
     return json({ error: (e as Error).message }, 400);
   }
-  const { data: msg } = await db.from("messages").insert({ conversation_id: conv.id, role: "agent", content: text, meta: { by: u.user.email } }).select().single();
+  const { data: msg } = await db.from("messages").insert({ conversation_id: conv.id, role: "agent", content: text, meta: { by: member.email } }).select().single();
   await db.from("conversations").update({ status: "human", unread: false, last_message_at: new Date().toISOString() }).eq("id", conv.id);
   return json({ ok: true, message: msg });
 }
