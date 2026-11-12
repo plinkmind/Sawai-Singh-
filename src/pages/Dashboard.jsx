@@ -2,15 +2,47 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Users, CalendarCheck, Trophy, TrendingUp, MessagesSquare, Flame, Rocket, ArrowRight } from 'lucide-react';
 import { supabase, STAGES, inr, fmtDateTime, stageLabel } from '../lib/supabase';
+import { useTeam } from '../lib/team';
+
+// The signed-in person's own work: their leads, what's due, what's waiting
+function MyWork() {
+  const { me, rolesOn } = useTeam();
+  const [c, setC] = useState(null);
+  useEffect(() => {
+    if (!me?.email) return;
+    const endOfToday = new Date(); endOfToday.setHours(23, 59, 59, 999);
+    const mine = me.email.replace(/[\\%_]/g, (ch) => '\\' + ch); // exact match, not a LIKE pattern
+    const open = () => supabase.from('leads').select('id', { count: 'exact', head: true }).not('stage', 'in', '("won","lost")');
+    Promise.all([
+      open().ilike('assigned_to', mine),
+      open().ilike('assigned_to', mine).eq('temperature', 'hot'),
+      open().ilike('assigned_to', mine).lte('next_step_at', endOfToday.toISOString()),
+      open().or('assigned_to.is.null,assigned_to.eq.'),
+    ]).then(([a, h, d, u]) => setC({ mine: a.count ?? 0, hot: h.count ?? 0, due: d.count ?? 0, unassigned: u.count ?? 0 }));
+  }, [me?.email]);
+  if (!rolesOn || !c) return null;
+  return (
+    <div className="card my-work">
+      <h2 className="card-title">Your work{me.name ? `, ${me.name.split(' ')[0]}` : ''}</h2>
+      <div className="my-work-grid">
+        <Link to="/leads?owner=me"><b>{c.mine}</b><span className="small muted">open leads assigned to you</span></Link>
+        <Link to="/leads?owner=me&temp=hot"><b>{c.hot}</b><span className="small muted">of them hot</span></Link>
+        <Link to="/leads?owner=me"><b className={c.due ? 'warn-text' : ''}>{c.due}</b><span className="small muted">next steps due today or late</span></Link>
+        <Link to="/leads?owner=none"><b>{c.unassigned}</b><span className="small muted">unassigned — pick one up</span></Link>
+      </div>
+    </div>
+  );
+}
 
 // shown until Get started is finished
 function SetupBanner() {
+  const { isAdmin } = useTeam();
   const [show, setShow] = useState(false);
   useEffect(() => {
     supabase.from('bot_settings').select('setup_done').eq('id', 1).maybeSingle()
       .then(({ data }) => setShow(!!data && !data.setup_done));
   }, []);
-  if (!show) return null;
+  if (!show || !isAdmin) return null;
   return (
     <Link to="/setup" className="setup-banner">
       <Rocket size={20} />
@@ -95,6 +127,7 @@ export default function Dashboard() {
         </div>
       </div>
       <SetupBanner />
+      <MyWork />
 
       <div className="stats">
         <Stat icon={MessagesSquare} label="Chats (30 days)" value={convCount} />

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Plus, Download, Phone, Mail, Search, MessagesSquare, Flame, BrainCircuit, FileText, CalendarCheck, UserCheck } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Plus, Download, Phone, Mail, Search, MessagesSquare, Flame, BrainCircuit, FileText, CalendarCheck, UserCheck, Trash2, X } from 'lucide-react';
 import { supabase, STAGES, inr, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
 import { csvDate, datedFilename, downloadCsv } from '../lib/csv';
+import { useTeam, initials, avatarColor } from '../lib/team';
+import { filterLeads, stagePatch } from '../lib/leadFilters';
 
 const leadFields = [
   { key: 'name', label: 'Name' },
@@ -18,7 +20,7 @@ const leadFields = [
   { key: 'deal_value', label: 'Deal value (₹)', type: 'number' },
   { key: 'score', label: 'Lead score (0–100)', type: 'number' },
   { key: 'source', label: 'Source', type: 'select', options: ['website', 'facebook', 'instagram', 'whatsapp', 'landing', 'outreach', 'finder', 'event', 'referral', 'call', 'other'].map((v) => ({ value: v, label: v })) },
-  { key: 'assigned_to', label: 'Assigned to (team member email)' },
+  { key: 'assigned_to', label: 'Assigned to', type: 'select' },
   { key: 'next_step', label: 'Next step', placeholder: 'e.g. Send proposal, call back after demo' },
   { key: 'next_step_at', label: 'Next step on', type: 'datetime', help: 'You get a reminder that morning.' },
   { key: 'interest', label: 'Interest', type: 'textarea', rows: 2 },
@@ -50,6 +52,7 @@ const LEAD_CSV_COLUMNS = [
   { header: 'Temperature', value: (l) => l.temperature },
   { header: 'Source', value: (l) => l.source },
   { header: 'Assigned to', value: (l) => l.assigned_to },
+  { header: 'Assigned on', value: (l) => csvDate(l.assigned_at) },
   { header: 'Next step', value: (l) => l.next_step },
   { header: 'Next step on', value: (l) => csvDate(l.next_step_at) },
   { header: 'Requirement', value: (l) => l.requirement },
@@ -66,9 +69,22 @@ export default function Leads() {
   const [offering, setOffering] = useState('');
   const [error, setError] = useState('');
   const [me, setMe] = useState('');
-  const [mine, setMine] = useState(false);
+  const [owner, setOwner] = useState('');
   const [temp, setTemp] = useState('');
   const [scoring, setScoring] = useState('');
+  const [selected, setSelected] = useState(() => new Set());
+  const [bulkMsg, setBulkMsg] = useState('');
+  const { activeMembers, members, isAdmin, memberName } = useTeam();
+  const [params] = useSearchParams();
+
+  // "Assigned to" choices: active members, plus whoever a lead is assigned to now
+  const assigneeOptions = useMemo(() => {
+    const list = activeMembers.map((m) => ({ value: m.email, label: m.name ? `${m.name} (${m.email})` : m.email }));
+    const extra = editing?.assigned_to && !list.some((o) => o.value.toLowerCase() === editing.assigned_to.toLowerCase())
+      ? [{ value: editing.assigned_to, label: `${editing.assigned_to} (not on the team)` }] : [];
+    if (!list.length && me) list.push({ value: me, label: me });
+    return [...list, ...extra];
+  }, [activeMembers, editing?.assigned_to, me]);
 
   const load = async () => {
     const { data } = await supabase.from('leads').select('*, offerings(name)').order('updated_at', { ascending: false });
@@ -79,7 +95,13 @@ export default function Leads() {
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => setMe(data?.user?.email ?? ''));
-    try { setMine(localStorage.getItem('pm_my_leads') === '1'); } catch { /* ignore */ }
+    // a link like /leads?owner=me&temp=hot (from the Dashboard) wins over the remembered filter
+    if (params.has('owner') || params.has('temp')) {
+      setOwner(params.get('owner') ?? '');
+      setTemp(params.get('temp') ?? '');
+    } else {
+      try { setOwner(localStorage.getItem('pm_lead_owner') ?? (localStorage.getItem('pm_my_leads') === '1' ? 'me' : '')); } catch { /* ignore */ }
+    }
     load();
     Promise.all([
       supabase.from('offerings').select('id, name').order('name'),
@@ -90,17 +112,55 @@ export default function Leads() {
     }));
   }, []);
 
-  const filtered = useMemo(() => {
-    const s = q.trim().toLowerCase();
-    return leads.filter((l) =>
-      (!offering || l.offering_id === offering) &&
-      (!mine || (l.assigned_to ?? '').toLowerCase() === me.toLowerCase()) &&
-      (!temp || l.temperature === temp) &&
-      (!s || [l.name, l.phone, l.email, l.organization, l.city, l.interest].some((v) => v?.toLowerCase().includes(s))));
-  }, [leads, q, offering, mine, me, temp]);
+  const filtered = useMemo(() => filterLeads(leads, { q, offering, owner, me, temp }), [leads, q, offering, owner, me, temp]);
 
-  const toggleMine = () => {
-    setMine((v) => { try { localStorage.setItem('pm_my_leads', v ? '0' : '1'); } catch { /* ignore */ } return !v; });
+  const changeOwner = (v) => {
+    setOwner(v);
+    try { localStorage.setItem('pm_lead_owner', v); } catch { /* ignore */ }
+  };
+
+  // ───── bulk actions ─────
+  const selectedLeads = filtered.filter((l) => selected.has(l.id));
+  const toggleSelect = (id) => setSelected((prev) => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
+  const selectColumn = (ids, on) => setSelected((prev) => {
+    const next = new Set(prev);
+    ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
+    return next;
+  });
+  const clearSelection = () => setSelected(new Set());
+  const flashBulk = (t) => { setBulkMsg(t); setTimeout(() => setBulkMsg(''), 4000); };
+
+  const bulkUpdate = async (patch, label) => {
+    const ids = selectedLeads.map((l) => l.id);
+    if (!ids.length) return;
+    setLeads((ls) => ls.map((l) => (selected.has(l.id) ? { ...l, ...patch } : l)));
+    const { error: err } = await supabase.from('leads').update(patch).in('id', ids);
+    if (err) { flashBulk(err.message); load(); return; }
+    flashBulk(`${label} — ${ids.length} lead${ids.length > 1 ? 's' : ''}`);
+    clearSelection();
+  };
+
+  const bulkStage = (stage) => {
+    if (!stage) return;
+    let reason = '';
+    if (stage === 'won' || stage === 'lost') {
+      reason = window.prompt(stage === 'won' ? 'Why did we win these deals? (optional, helps Insights)' : 'Why were these deals lost? (optional)') ?? '';
+    }
+    bulkUpdate(stagePatch(stage, reason), `Moved to ${STAGES.find((x) => x.key === stage)?.label}`);
+  };
+
+  const bulkDelete = async () => {
+    const ids = selectedLeads.map((l) => l.id);
+    if (!ids.length || !confirm(`Delete ${ids.length} lead${ids.length > 1 ? 's' : ''}? This can't be undone.`)) return;
+    const { error: err } = await supabase.from('leads').delete().in('id', ids);
+    if (err) return flashBulk(err.message);
+    setLeads((ls) => ls.filter((l) => !selected.has(l.id)));
+    flashBulk(`Deleted ${ids.length}`);
+    clearSelection();
   };
 
   // AI (or simple rules) labels every open lead hot / warm / cold and suggests a next step
@@ -125,11 +185,11 @@ export default function Leads() {
   };
 
   const moveStage = async (lead, stage) => {
-    const patch = { stage };
+    let why = '';
     if (stage === 'won' || stage === 'lost') {
-      const why = window.prompt(stage === 'won' ? 'Great! Why did we win this deal? (helps Insights)' : 'Why was this deal lost? (price, timing, competitor…)', lead.close_reason ?? '');
-      if (why !== null && why.trim()) patch.close_reason = why.trim().slice(0, 500);
+      why = window.prompt(stage === 'won' ? 'Great! Why did we win this deal? (helps Insights)' : 'Why was this deal lost? (price, timing, competitor…)', lead.close_reason ?? '') ?? '';
     }
+    const patch = stagePatch(stage, why);
     setLeads((ls) => ls.map((l) => (l.id === lead.id ? { ...l, ...patch } : l)));
     await supabase.from('leads').update(patch).eq('id', lead.id);
   };
@@ -163,8 +223,40 @@ export default function Leads() {
           <option value="warm">Warm only</option>
           <option value="cold">Cold only</option>
         </select>
-        <button className={`btn ${mine ? 'primary' : 'ghost'}`} onClick={toggleMine} title={me}><UserCheck size={16} /> My leads</button>
+        <select value={owner} onChange={(e) => changeOwner(e.target.value)} title="Whose leads">
+          <option value="">Everyone's leads</option>
+          <option value="me">My leads</option>
+          <option value="none">Unassigned</option>
+          {members.filter((m) => m.email !== me).map((m) => <option key={m.user_id} value={m.email}>{m.name || m.email}</option>)}
+        </select>
       </div>
+
+      {selectedLeads.length > 0 && (
+        <div className="bulk-bar">
+          <b>{selectedLeads.length} selected</b>
+          {bulkMsg && <span className="small">{bulkMsg}</span>}
+          <select value="" onChange={(e) => bulkStage(e.target.value)} className="bulk-select">
+            <option value="">Move to…</option>
+            {STAGES.map((st) => <option key={st.key} value={st.key}>{st.label}</option>)}
+          </select>
+          <select value="" onChange={(e) => e.target.value && bulkUpdate({ assigned_to: e.target.value === '__none' ? null : e.target.value }, e.target.value === '__none' ? 'Unassigned' : `Assigned to ${memberName(e.target.value)}`)} className="bulk-select">
+            <option value="">Assign to…</option>
+            {assigneeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            <option value="__none">Nobody</option>
+          </select>
+          <select value="" onChange={(e) => e.target.value && bulkUpdate({ temperature: e.target.value === '__none' ? null : e.target.value }, 'Temperature set')} className="bulk-select">
+            <option value="">Hot / warm / cold…</option>
+            <option value="hot">Hot</option>
+            <option value="warm">Warm</option>
+            <option value="cold">Cold</option>
+            <option value="__none">Clear</option>
+          </select>
+          <button className="btn ghost sm" onClick={() => downloadCsv(datedFilename('leads-selected'), LEAD_CSV_COLUMNS, selectedLeads)}><Download size={14} /> CSV</button>
+          {isAdmin && <button className="btn ghost sm" onClick={bulkDelete}><Trash2 size={14} /> Delete</button>}
+          <button className="btn ghost sm" onClick={clearSelection} title="Clear selection"><X size={14} /></button>
+        </div>
+      )}
+      {!selectedLeads.length && bulkMsg && <p className="small muted">{bulkMsg}</p>}
 
       <div className="kanban">
         {STAGES.map((st) => {
@@ -175,17 +267,24 @@ export default function Leads() {
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => { const id = e.dataTransfer.getData('id'); const l = leads.find((x) => x.id === id); if (l && l.stage !== st.key) moveStage(l, st.key); }}>
               <div className="kcol-head">
+                {col.length > 0 && (
+                  <input type="checkbox" className="opp-check" title="Select this column"
+                    checked={col.every((l) => selected.has(l.id))}
+                    onChange={(e) => selectColumn(col.map((l) => l.id), e.target.checked)} />
+                )}
                 <span className="dot" style={{ background: st.color }} />
                 <b>{st.label}</b>
                 <span className="muted small">{col.length}</span>
                 {total > 0 && <span className="muted small kcol-total">{inr(total)}</span>}
               </div>
               {col.map((l) => (
-                <div key={l.id} className="kcard" draggable
+                <div key={l.id} className={`kcard ${selected.has(l.id) ? 'selected' : ''}`} draggable
                   onDragStart={(e) => e.dataTransfer.setData('id', l.id)}
                   onClick={() => setEditing({ ...l })}>
                   <div className="kcard-top">
-                    <b>{l.name || 'Unnamed visitor'}</b>
+                    <input type="checkbox" className="opp-check" checked={selected.has(l.id)}
+                      onClick={(e) => e.stopPropagation()} onChange={() => toggleSelect(l.id)} aria-label="Select lead" />
+                    <b className="kcard-name">{l.name || 'Unnamed visitor'}</b>
                     <span className={`score ${l.score >= 70 ? 'hot' : l.score >= 40 ? 'warm' : ''}`}>{l.score}</span>
                   </div>
                   {l.organization && <div className="small muted">{l.organization}{l.city ? ` · ${l.city}` : ''}</div>}
@@ -206,6 +305,9 @@ export default function Leads() {
                     {l.email && <a href={`mailto:${l.email}`} onClick={(e) => e.stopPropagation()} title={l.email}><Mail size={14} /></a>}
                     {convByLead[l.id] && <Link to={`/inbox?c=${convByLead[l.id]}`} onClick={(e) => e.stopPropagation()} title="Open chat"><MessagesSquare size={14} /></Link>}
                     <span className="muted small" style={{ marginLeft: 'auto' }}>{timeAgo(l.updated_at)}</span>
+                    {l.assigned_to
+                      ? <span className="avatar sm" style={{ background: avatarColor(l.assigned_to.toLowerCase()) }} title={`Assigned to ${memberName(l.assigned_to)}`}>{initials(memberName(l.assigned_to))}</span>
+                      : <span className="avatar sm unassigned" title="Nobody assigned">?</span>}
                   </div>
                 </div>
               ))}
@@ -217,10 +319,10 @@ export default function Leads() {
       {editing && (
         <Modal wide title={editing.id ? editing.name || 'Lead' : 'New lead'} onClose={() => setEditing(null)}
           footer={<>
-            {editing.id && <button className="btn ghost danger" type="button" style={{ marginRight: 'auto' }}
+            {editing.id && isAdmin && <button className="btn ghost danger" type="button" style={{ marginRight: 'auto' }}
               onClick={async () => { if (confirm('Delete this lead?')) { await supabase.from('leads').delete().eq('id', editing.id); setEditing(null); load(); } }}>Delete</button>}
             {editing.id && <Link className="btn ghost" to={`/proposal/${editing.id}`}><FileText size={15} /> Proposal</Link>}
-            {editing.id && me && editing.assigned_to !== me && (
+            {editing.id && me && (editing.assigned_to ?? '').toLowerCase() !== me.toLowerCase() && (
               <button className="btn ghost" type="button" onClick={() => setEditing((p) => ({ ...p, assigned_to: me }))}><UserCheck size={15} /> Assign to me</button>
             )}
             <button className="btn ghost" type="button" onClick={() => setEditing(null)}>Cancel</button>
@@ -233,7 +335,7 @@ export default function Leads() {
           )}
           <form id="lead-form" className="form-grid" onSubmit={save}>
             {leadFields.map((f) => (
-              <Field key={f.key} field={f} value={editing[f.key]} options={opts[f.key]}
+              <Field key={f.key} field={f} value={editing[f.key]} options={f.key === 'assigned_to' ? assigneeOptions : opts[f.key]}
                 onChange={(k, v) => setEditing((p) => ({ ...p, [k]: v }))} />
             ))}
             {error && <div className="error">{error}</div>}
