@@ -2,7 +2,7 @@
 
 **PlinkMind's sales & marketing app.** It finds people who need what PlinkMind sells, contacts them, talks with them through a chatbot, books calls and tracks every deal until it's won.
 
-**New here?** After installing (section 2), open **Get started** in the app: add your website, what you sell and your cities, and it starts finding real organisations with an email or phone number by itself. What changed in the latest update: [`UPDATE-BATCH2.md`](UPDATE-BATCH2.md).
+**New here?** After installing (section 2), open **Get started** in the app: add your website, what you sell and your cities, and it starts finding real organisations with an email or phone number by itself. What changed in the latest update: [`UPDATE-BATCH3.md`](UPDATE-BATCH3.md).
 
 Runs on **free plans** (Supabase + Vercel or Netlify). AI is optional: everything works without it.
 
@@ -107,6 +107,7 @@ Supabase → **SQL Editor** → paste each file → **Run**. Always in this orde
 | 16 | `016_client_finder.sql` | Find clients: verified organisations |
 | 17 | `017_more_sources.sql` | Serper Maps, Apollo decision makers, CSV import |
 | 18 | `018_contact_rule_setup.sql` | Contact rule, free OpenStreetMap searches, Get started page |
+| 19 | `019_rate_limits.sql` | Per-IP limits on the public chatbot (stops spam leads) |
 
 ⚙️ **Schedule files:** run these *after* deploying the functions. First replace `YOUR-PROJECT-REF` (from your Supabase URL) and `YOUR-CRON-SECRET` (the same random text you save as the `CRON_SECRET` function secret) inside the file.
 
@@ -118,10 +119,10 @@ All four live in `supabase/functions/` and must have **Verify JWT turned off** (
 
 | Function | Files | Job |
 |---|---|---|
-| `chat` | `index.ts`, `bot.ts`, `ai.ts`, `extras.ts`, `channels.ts` | Website chatbot, Messenger / Instagram / WhatsApp, call booking |
-| `finder` | `index.ts`, `feeds.ts`, `match.ts`, `auto.ts`, `web.ts`, `api.ts`, `smart.ts`, `ai.ts`, `prospects.ts` | Finds and scores opportunities and organisations (OpenStreetMap, Google Maps, Serper, Apollo), keeps only ones with a contact |
-| `notify` | `index.ts` | Emails through Brevo, call reminders, daily and weekly reports |
-| `autopilot` | `index.ts`, `brain.ts`, `ai.ts`, `extras.ts` | AI sales bot: emails, reads replies, books calls, sorts leads and Waste |
+| `chat` | `index.ts`, `bot.ts`, `ai.ts`, `extras.ts`, `channels.ts`, `security.ts` | Website chatbot, Messenger / Instagram / WhatsApp, call booking |
+| `finder` | `index.ts`, `feeds.ts`, `match.ts`, `auto.ts`, `web.ts`, `api.ts`, `smart.ts`, `ai.ts`, `prospects.ts`, `security.ts` | Finds and scores opportunities and organisations (OpenStreetMap, Google Maps, Serper, Apollo), keeps only ones with a contact |
+| `notify` | `index.ts`, `security.ts` | Emails through Brevo, call reminders, daily and weekly reports |
+| `autopilot` | `index.ts`, `brain.ts`, `ai.ts`, `extras.ts`, `security.ts` | AI sales bot: emails, reads replies, books calls, sorts leads and Waste |
 
 **With the Supabase CLI (fastest):**
 ```bash
@@ -137,6 +138,10 @@ supabase functions deploy autopilot --no-verify-jwt
 
 Secrets each function needs (Brevo key, `CRON_SECRET`, optional AI and Google keys) are listed in the guides in [section 8](#8-detailed-guides).
 
+**Optional secret `ALLOWED_ORIGINS`** (all four functions): your app's address(es), comma-separated, e.g. `https://sales.plinkmind.world,http://localhost:5173`. Browsers on any other site then can't call the functions. Leave it unset to allow every site (the old behaviour).
+
+**Shared files:** `ai.ts`, `extras.ts` and `security.ts` are written once in `supabase/functions/_shared/` and copied into each function by `npm run sync:shared`. Edit the `_shared` file, run the command, then deploy. Each copy starts with a "GENERATED … do not edit" line.
+
 ---
 
 ## 5. Run locally & deploy
@@ -148,6 +153,13 @@ npm install
 npm run dev
 ```
 Open http://localhost:5173 and sign in. The chatbot is at http://localhost:5173/chat.
+
+**Check before you push** (needs Node 22.18 or newer):
+```bash
+npm test          # the contact, email, CSV, chatbot and security rules
+npm run check     # tests + shared files in sync + production build
+```
+GitHub runs `npm run check` on every push (`.github/workflows/check.yml`); a red ✗ means don't deploy that commit.
 
 **Deploy to Vercel (free):** push to GitHub → Vercel **Add New → Project** → import it → add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` under **Environment Variables** → Deploy. `vercel.json` handles page routing.
 
@@ -217,8 +229,11 @@ plinkmind-sales/
 │   ├── outreach/sequences.js  ← wording of the outreach messages
 │   └── marketing/             ← public /schools and /vr-lab-for-schools pages
 └── supabase/
-    ├── migrations/            ← database steps 001–017 (section 3)
-    └── functions/             ← chat, finder, notify, autopilot (section 4)
+    ├── migrations/            ← database steps 001–019 (section 3)
+    └── functions/             ← chat, finder, notify, autopilot (section 4); _shared/ = files copied into each
+
+tests/                         ← npm test (Node's built-in runner, no extra packages)
+scripts/sync-shared.mjs        ← npm run sync:shared
 ```
 
 **Where to change things:**
@@ -248,6 +263,7 @@ plinkmind-sales/
 | [`SETUP-CHANNELS.md`](SETUP-CHANNELS.md) | Messenger, Instagram, WhatsApp, Google Calendar |
 | [`UPDATE-BATCH1.md`](UPDATE-BATCH1.md) | Tender PDFs, deadlines, AI double-check, proposals, daily / weekly emails |
 | [`UPDATE-BATCH2.md`](UPDATE-BATCH2.md) | Contact-only results, free OpenStreetMap client search, Get started, Sources page, Bot knowledge tabs |
+| [`UPDATE-BATCH3.md`](UPDATE-BATCH3.md) | Security hardening, chatbot spam limits, tests, two contact-detection fixes |
 
 ---
 
