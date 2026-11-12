@@ -1,4 +1,4 @@
-// GENERATED from supabase/functions/_shared/security.ts by `npm run sync:shared`. Do not edit here.
+// GENERATED from supabase/functions/_shared/security.ts by npm run sync:shared. Do not edit here.
 // Security helpers shared by every edge function: CORS, secret checks,
 // webhook keys and the caller's IP address.
 

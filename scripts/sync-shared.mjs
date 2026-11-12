@@ -17,7 +17,7 @@ const SHARED = {
   'security.ts': ['chat', 'finder', 'notify', 'autopilot'],
 };
 const header = (name) =>
-  `// GENERATED from supabase/functions/_shared/${name} by \`npm run sync:shared\`. Do not edit here.\n`;
+  `// GENERATED from supabase/functions/_shared/${name} by npm run sync:shared. Do not edit here.\n`;
 
 const check = process.argv.includes('--check');
 let stale = [];

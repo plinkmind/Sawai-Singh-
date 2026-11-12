@@ -1,4 +1,4 @@
-// GENERATED from supabase/functions/_shared/extras.ts by `npm run sync:shared`. Do not edit here.
+// GENERATED from supabase/functions/_shared/extras.ts by npm run sync:shared. Do not edit here.
 // Extras for the Autopilot: calendar invites, AI lead temperature, proposal drafts.
 // deno-lint-ignore-file no-explicit-any
 import { aiChat, parseJsonLoose, type AIConfig } from "./ai.ts";
