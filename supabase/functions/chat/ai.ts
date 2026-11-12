@@ -1,3 +1,4 @@
+// GENERATED from supabase/functions/_shared/ai.ts by `npm run sync:shared`. Do not edit here.
 // Talks to any OpenAI-compatible chat API, so you can use a free model of your choice:
 //   Ollama on your own computer or server (address ends in /v1), Groq, OpenRouter,
 //   Google Gemini's OpenAI endpoint, LM Studio, vLLM …
