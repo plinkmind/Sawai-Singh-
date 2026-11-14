@@ -2,6 +2,15 @@
 -- Run AFTER 007: Supabase → SQL Editor → paste → Run
 
 -- new source type: watch any public listing page (iDEX challenges, tender portals…) for new items
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 alter table opportunity_sources drop constraint if exists opportunity_sources_kind_check;
 alter table opportunity_sources add constraint opportunity_sources_kind_check check (kind in ('rss', 'freelancer', 'webpage'));
 alter table opportunity_sources add column if not exists follow boolean not null default false;  -- also read each new item's own page
@@ -20,8 +29,14 @@ create table if not exists seen_items (
   seen_at timestamptz not null default now()
 );
 alter table seen_items enable row level security;
-drop policy if exists "team access" on seen_items;
-create policy "team access" on seen_items for all to authenticated using (true) with check (true);
+-- (skipped once organisations exist: 022_organizations.sql owns the security rules from then on)
+do $$
+begin
+  if to_regclass('public.organizations') is null then
+    drop policy if exists "team access" on seen_items;
+    create policy "team access" on seen_items for all to authenticated using (true) with check (true);
+  end if;
+end $$;
 
 -- settings
 alter table bot_settings add column if not exists auto_lead_score int default 70;   -- matches at/above this become leads automatically (0 = off)

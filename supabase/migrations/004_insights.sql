@@ -2,6 +2,15 @@
 -- Run AFTER 001–003: Supabase → SQL Editor → paste → Run
 
 -- one row per visitor per page per 30 minutes (written by the chat function)
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 create table if not exists page_views (
   id bigint generated always as identity primary key,
   visitor_id text not null,
@@ -25,10 +34,16 @@ create table if not exists weekly_reviews (
 alter table page_views     enable row level security;
 alter table weekly_reviews enable row level security;
 
-drop policy if exists "team read" on page_views;
-create policy "team read" on page_views for select to authenticated using (true);
-drop policy if exists "team access" on weekly_reviews;
-create policy "team access" on weekly_reviews for all to authenticated using (true) with check (true);
+-- (skipped once organisations exist: 022_organizations.sql owns the security rules from then on)
+do $$
+begin
+  if to_regclass('public.organizations') is null then
+    drop policy if exists "team read" on page_views;
+    create policy "team read" on page_views for select to authenticated using (true);
+    drop policy if exists "team access" on weekly_reviews;
+    create policy "team access" on weekly_reviews for all to authenticated using (true) with check (true);
+  end if;
+end $$;
 
 -- All the numbers for the Insights page in one call: insights(since)
 create or replace function public.insights(since timestamptz)

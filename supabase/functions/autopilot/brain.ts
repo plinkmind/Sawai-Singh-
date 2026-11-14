@@ -84,9 +84,9 @@ const host = (u: string) => {
 export const slotList = (slots: Slot[]) => slots.map((s, i) => `${i + 1}. ${s.label}`).join("\n");
 
 export function signature(settings: any): string {
-  const name = String(settings?.bot_signature || "PlinkMind Sales Assistant").trim();
+  const name = String(settings?.bot_signature || "Sales Assistant").trim();
   const line = [settings?.website || "https://plinkmind.world", settings?.contact_phone].filter(Boolean).join(" · ");
-  return `Regards,\n${name}\n${settings?.company_name || "PlinkMind"} · ${line}`;
+  return `Regards,\n${name}\n${settings?.company_name || "our company"} · ${line}`;
 }
 
 const OPT_OUT = "If this isn't relevant to you, just reply \"no\" and we won't email you again.";
@@ -98,7 +98,7 @@ const orgName = (ctx: Ctx) => String(ctx.opp.org || ctx.opp.title || "your organ
 export function firstEmail(ctx: Ctx, aiOpening?: string | null): { subject: string; text: string } {
   if (isProspect(ctx)) return prospectEmail(ctx, aiOpening);
   const title = short(ctx.opp.title ?? "", 90);
-  const company = ctx.settings?.company_name || "PlinkMind";
+  const company = ctx.settings?.company_name || "our company";
   const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
   const pitch = !desc
     ? `${company} builds immersive AR, VR and XR solutions for education, real estate, healthcare, drones and brand experiences.`
@@ -128,7 +128,7 @@ export function firstEmail(ctx: Ctx, aiOpening?: string | null): { subject: stri
 
 // An organisation found by the Client Finder: it has no posted requirement, so the first email introduces us
 function pitchLine(ctx: Ctx): string {
-  const company = ctx.settings?.company_name || "PlinkMind";
+  const company = ctx.settings?.company_name || "our company";
   const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
   if (!desc) return `${company} builds immersive AR, VR and XR solutions for education, real estate, healthcare, drones and brand experiences.`;
   return desc.toLowerCase().startsWith(company.toLowerCase()) ? desc : `${company} offers ${ctx.offering?.name ?? "this"}: ${desc}`;
@@ -309,7 +309,7 @@ export function replyPrompt(ctx: Ctx, newReply: string): ChatMsg[] {
   ).join("\n");
   const faqs = ctx.faqs.slice(0, 25).map((f) => `Q: ${f.question}\nA: ${short(String(f.answer ?? ""), 300)}`).join("\n");
   const system = [
-    `You are the email sales assistant of ${s.company_name || "PlinkMind"}, an Indian company. You sign as "${s.bot_signature || "PlinkMind Sales Assistant"}".`,
+    `You are the email sales assistant of ${s.company_name || "our company"}, an Indian company. You sign as "${s.bot_signature || "Sales Assistant"}".`,
     `About the company: ${s.about ?? ""}`,
     `Tone: ${s.tone ?? "Friendly, professional and concise."}`,
     "",

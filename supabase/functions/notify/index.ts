@@ -11,7 +11,9 @@
 //   { action: "weekly" }  → cron Monday 9 am (or "Send report now"): weekly report email + CSV backup of leads
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { ADMIN_ONLY, isCronRequest, teamUser, withCors } from "./security.ts";
+import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, withCors } from "./security.ts";
+import { runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
+import { runAgentTask, type TaskHandler } from "./tasks.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -21,7 +23,9 @@ const cors = {
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
-const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+// "db" keeps every query inside the organisation of the current request (see tenant.ts)
+const plain = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+const db = tenantClient(plain);
 const BREVO_API_KEY = Deno.env.get("BREVO_API_KEY") ?? "";
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const SITE_URL = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
@@ -47,7 +51,7 @@ async function brevo(to: string[], subject: string, text: string, s: Record<stri
     method: "POST",
     headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
-      sender: { name: String(s.sender_name || "PlinkMind"), email: senderEmail },
+      sender: { name: String(s.sender_name || "Sales team"), email: senderEmail },
       to: to.map((email) => ({ email })),
       replyTo: { email: senderEmail },
       subject,
@@ -60,26 +64,37 @@ async function brevo(to: string[], subject: string, text: string, s: Record<stri
   return String(data?.messageId ?? "");
 }
 
-async function userEmail(req: Request): Promise<string | null> {
-  return (await teamUser(db, req))?.email ?? null;
-}
-
 // ───────────── Team: invite a new member (admin) ─────────────
-// Supabase emails them a link to set a password. They start with the role chosen here.
+// Supabase emails them a link to set a password. They join the inviter's
+// organisation with the role chosen here.
+// How: the invitation is saved first; creating the login (next line) fires the
+// database's new-login trigger, which finds the invitation and adds the person
+// to this organisation instead of starting a new one for them.
 // deno-lint-ignore no-explicit-any
-async function inviteMember(body: any): Promise<{ ok: true; email: string } | { error: string }> {
+async function inviteMember(body: any, by: TeamUser): Promise<{ ok: true; email: string } | { error: string }> {
   const email = String(body.email ?? "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: "Enter a valid email address." };
   const role = body.role === "admin" ? "admin" : "rep";
   const name = String(body.name ?? "").trim().slice(0, 80) || null;
-  const { data, error } = await db.auth.admin.inviteUserByEmail(email, SITE_URL ? { redirectTo: SITE_URL } : undefined);
+
+  const { data: already } = await plain.from("team_members").select("org_id").eq("email", email).maybeSingle();
+  if (already) {
+    return { error: already.org_id === by.org_id ? "That email already has a login — change their role in the list." : "That email already has an account with another organisation, so it can't be invited here." };
+  }
+  await plain.from("org_invites").delete().eq("email", email).lt("created_at", new Date(Date.now() - 15 * 60000).toISOString());
+  const { error: e1 } = await plain.from("org_invites").insert({ email, org_id: by.org_id, role, name, invited_by: by.email });
+  if (e1) return { error: /duplicate/i.test(e1.message) ? "That email was invited a moment ago. Wait a few minutes and try again." : `Could not save the invitation: ${e1.message}. Run 022_organizations.sql.` };
+
+  const { data, error } = await plain.auth.admin.inviteUserByEmail(email, SITE_URL ? { redirectTo: SITE_URL } : undefined);
+  await plain.from("org_invites").delete().eq("email", email); // used (or failed): never left lying around
   if (error) {
-    return { error: /already|registered|exists/i.test(error.message) ? "That email already has a login — change their role in the list." : error.message };
+    return { error: /already|registered|exists/i.test(error.message) ? "That email already has a login." : error.message };
   }
   const uid = data?.user?.id;
   if (uid) {
-    const { error: e2 } = await db.from("team_members").upsert({ user_id: uid, email, role, name, active: true });
-    if (e2) return { error: `Invited, but could not save the role: ${e2.message}. Run 020_team_roles.sql.` };
+    const { data: joined, error: e2 } = await plain.from("team_members").update({ role, name, active: true })
+      .eq("user_id", uid).eq("org_id", by.org_id).select("user_id");
+    if (e2 || !joined?.length) return { error: `Invited, but they were not added to your team${e2 ? `: ${e2.message}` : ""}. Check that 022_organizations.sql was run.` };
   }
   return { ok: true, email };
 }
@@ -304,47 +319,66 @@ async function weekly(force = false) {
   return { ok: true, sent_to: to, leads_in_backup: all?.length ?? 0 };
 }
 
+// ───────────── agent tasks (sent by the orchestrator) ─────────────
+const TASKS: Record<string, TaskHandler> = {
+  // Meeting Scheduler: reminds the team 30 minutes before each booked call
+  reminders: async () => {
+    const r = await reminders();
+    return { summary: r.reminded ? `Sent ${r.reminded} call reminder${r.reminded === 1 ? "" : "s"}` : null, reminded: r.reminded };
+  },
+};
+
 Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
     const body = await req.json().catch(() => ({}));
-    const isCron = isCronRequest(req, CRON_SECRET);
 
-    if (body?.action === "daily" || body?.action === "weekly") {
-      if (!isCron && !(await userEmail(req))) return json({ error: "not allowed" }, 401);
-      return json(body.action === "daily" ? await daily() : await weekly(!isCron));
-    }
-
-    if (body?.action === "reminders") {
-      if (!isCron && !(await userEmail(req))) return json({ error: "not allowed" }, 401);
-      return json(await reminders());
+    if (isCronRequest(req, CRON_SECRET)) {
+      if (body?.action === "task") {
+        const r = await runAgentTask(plain, body, TASKS);
+        return json(r.body, r.status);
+      }
+      // a schedule call without an organisation = every organisation, one after the other
+      if (body?.action === "daily") return json(await runForOrgs(plain, body.org_id, () => daily()));
+      if (body?.action === "weekly") return json(await runForOrgs(plain, body.org_id, () => weekly(false)));
+      if (body?.action === "reminders") return json(await runForOrgs(plain, body.org_id, () => reminders()));
+      return json({ error: "unknown action" }, 400);
     }
 
     const member = await teamUser(db, req);
     if (!member) return json({ error: "not allowed" }, 401);
-    const user = member.email;
-
-    if (body?.action === "invite_member") {
-      if (member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
-      const r = await inviteMember(body);
-      return json(r, "error" in r ? 400 : 200);
-    }
-
-    if (body?.action === "send_opportunity_email") {
-      const r = await sendOpportunityEmail(body, user);
-      return json(r, "error" in r ? 400 : 200);
-    }
-    if (body?.action === "test_email") {
-      const s = await getSettings();
-      const to = alertList(s);
-      if (!to.length) return json({ error: "Add alert emails in Bot knowledge → Email & alerts first." }, 400);
-      await brevo(to, "PlinkMind Sales: test alert", "Email alerts are working. You will get an email when a call is booked and 30 minutes before each call.", s);
-      return json({ ok: true, sent_to: to });
-    }
-    return json({ error: "unknown action" }, 400);
+    return await runAsOrg(member.org_id, () => handle(body, member));
   } catch (e) {
     console.error(e);
     return json({ error: e instanceof Error ? e.message : "server error" }, 500);
   }
 }));
+
+// everything a signed-in team member can ask for, inside their organisation
+// deno-lint-ignore no-explicit-any
+async function handle(body: any, member: TeamUser): Promise<Response> {
+  const user = member.email;
+  if (body?.action === "daily") return json(await daily());
+  if (body?.action === "weekly") return json(await weekly(true));
+  if (body?.action === "reminders") return json(await reminders());
+
+  if (body?.action === "invite_member") {
+    if (member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
+    const r = await inviteMember(body, member);
+    return json(r, "error" in r ? 400 : 200);
+  }
+
+  if (body?.action === "send_opportunity_email") {
+    const r = await sendOpportunityEmail(body, user);
+    return json(r, "error" in r ? 400 : 200);
+  }
+  if (body?.action === "test_email") {
+    const s = await getSettings();
+    const to = alertList(s);
+    if (!to.length) return json({ error: "Add alert emails in Bot knowledge → Email & alerts first." }, 400);
+    await brevo(to, "Test alert", "Email alerts are working. You will get an email when a call is booked and 30 minutes before each call.", s);
+    return json({ ok: true, sent_to: to });
+  }
+  return json({ error: "unknown action" }, 400);
+}

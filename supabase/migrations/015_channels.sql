@@ -2,6 +2,15 @@
 -- Run AFTER 013: Supabase → SQL Editor → paste → Run
 
 -- settings (tokens themselves are stored server-side in app_secrets, never in the browser)
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 alter table bot_settings add column if not exists meta_verify_token text default encode(gen_random_bytes(12), 'hex');
 alter table bot_settings add column if not exists meta_api_version text default 'v25.0';
 alter table bot_settings add column if not exists wa_phone_number_id text;          -- WhatsApp → API Setup → Phone number ID

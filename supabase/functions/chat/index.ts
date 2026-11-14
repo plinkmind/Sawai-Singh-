@@ -13,7 +13,8 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { BTN, botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
 import { aiChat, loadAIConfig } from "./ai.ts";
 import { addToGoogleCalendar, b64, makeIcs, meetingLink } from "./extras.ts";
-import { clientIp, teamUser, withCors } from "./security.ts";
+import { clientIp, type TeamUser, teamUser, withCors } from "./security.ts";
+import { defaultOrgId, orgIdByPublicKey, runAsOrg, tenantClient } from "./tenant.ts";
 import { type Incoming, metaPayloads, type OutReply, parseWebhook, sendMeta, sendWhatsApp, validSignature, waPayloads } from "./channels.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
@@ -24,7 +25,24 @@ const cors = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+// "db" keeps every query inside the organisation of the current request (see tenant.ts)
+const plain = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+const db = tenantClient(plain);
+
+// Which organisation a public request is for: the key in the widget / webhook
+// address (?org=… or "org" in the body). No key = set up before organisations
+// existed = the first organisation. A wrong key gets nothing.
+const orgCache = new Map<string, { id: string | null; at: number }>();
+// deno-lint-ignore no-explicit-any
+async function requestOrg(req: Request, body: any): Promise<string | null> {
+  const key = String(body?.org ?? new URL(req.url).searchParams.get("org") ?? "").trim();
+  const hit = orgCache.get(key);
+  if (hit && Date.now() - hit.at < 5 * 60000) return hit.id;
+  const id = key ? await orgIdByPublicKey(plain, key) : await defaultOrgId(plain);
+  if (orgCache.size > 500) orgCache.clear();
+  orgCache.set(key, { id, at: Date.now() });
+  return id;
+}
 
 const MAX_MSG_LEN = 2000;
 const MAX_MSGS_PER_MINUTE = 10;
@@ -218,7 +236,7 @@ async function emailTeam(settings: any, subject: string, text: string, attachmen
       method: "POST",
       headers: { "api-key": key, "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({
-        sender: { name: settings.sender_name || "PlinkMind", email: settings.sender_email },
+        sender: { name: settings.sender_name || "Sales team", email: settings.sender_email },
         to: to.map((email) => ({ email })),
         subject,
         textContent: text,
@@ -266,16 +284,16 @@ async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult[
   // calendar invite (.ics) for the team, and for the visitor when they gave an email
   const invite = booking.iso && EMAIL_RE.test(String(k.settings?.sender_email ?? ""))
     ? [{ name: "invite.ics", content: b64(makeIcs({
-        uid: call.id, startIso: booking.iso, title: `${k.settings?.company_name || "PlinkMind"} × ${call.organization || call.name || "call"}`,
+        uid: call.id, startIso: booking.iso, title: `${k.settings?.company_name || "our company"} × ${call.organization || call.name || "call"}`,
         description: `Call about: ${topic ?? "your requirement"}${call.phone ? `\nPhone: ${call.phone}` : ""}`,
         url: meet, organizer: String(k.settings.sender_email), attendee: call.email,
       })) }]
     : undefined;
   await emailTeam(k.settings, `📞 ${title}`, `${title}\n\n${bodyFull}${site ? `\n\nOpen: ${site}/calls` : ""}`, invite);
   if (invite && call.email && EMAIL_RE.test(call.email)) {
-    await emailTeam(k.settings, `Your call with ${k.settings?.company_name || "PlinkMind"} — ${booking.label}`,
-      `Hello${call.name ? ` ${call.name}` : ""},\n\nYour call with ${k.settings?.company_name || "PlinkMind"} is confirmed for ${booking.label} (India time).` +
-      `${meet ? `\nVideo call link (or we'll phone you): ${meet}` : ""}\nA calendar invite is attached.\n\nRegards,\n${k.settings?.company_name || "PlinkMind"} team`,
+    await emailTeam(k.settings, `Your call with ${k.settings?.company_name || "our company"} — ${booking.label}`,
+      `Hello${call.name ? ` ${call.name}` : ""},\n\nYour call with ${k.settings?.company_name || "our company"} is confirmed for ${booking.label} (India time).` +
+      `${meet ? `\nVideo call link (or we'll phone you): ${meet}` : ""}\nA calendar invite is attached.\n\nRegards,\n${k.settings?.company_name || "our company"} team`,
       invite, [call.email]);
   }
   return meet;
@@ -298,7 +316,7 @@ async function aiAnswer(question: string, convId: string, k: Knowledge): Promise
     const text = await aiChat(ai, [
       {
         role: "system",
-        content: `You are the website chat assistant of ${s.company_name || "PlinkMind"}. ${s.about ?? ""}\nTone: ${s.tone ?? "friendly and concise"}\n` +
+        content: `You are the website chat assistant of ${s.company_name || "our company"}. ${s.about ?? ""}\nTone: ${s.tone ?? "friendly and concise"}\n` +
           `FACTS YOU MAY USE:\n${facts}\n\nRules: answer in under 80 words, plain text, in the visitor's language (English or Hinglish). ` +
           "Only use the facts above; never invent prices, dates or promises. If the facts don't answer it, say our team can help and suggest booking a call. No links.",
       },
@@ -492,9 +510,7 @@ async function metaWebhook(req: Request, raw: string) {
 }
 
 // a team member replies from the Inbox → sent on the person's app
-async function teamSendSocial(req: Request, body: any) {
-  const member = await teamUser(db, req);
-  if (!member) return json({ error: "not allowed" }, 401);
+async function teamSendSocial(member: TeamUser, body: any) {
   const text = String(body.text ?? "").trim().slice(0, 4000);
   if (!text) return json({ error: "Write a message first." }, 400);
   const { data: conv } = await db.from("conversations").select("*").eq("id", body.conversation_id).maybeSingle();
@@ -518,7 +534,8 @@ Deno.serve(withCors(async (req) => {
   if (req.method === "GET") {
     const q = new URL(req.url).searchParams;
     if (q.get("hub.mode") === "subscribe") {
-      const { data: s } = await db.from("bot_settings").select("meta_verify_token").eq("id", 1).maybeSingle();
+      const org = await requestOrg(req, null);
+      const s = org ? await runAsOrg(org, async () => (await db.from("bot_settings").select("meta_verify_token").eq("id", 1).maybeSingle()).data) : null;
       if (s?.meta_verify_token && q.get("hub.verify_token") === s.meta_verify_token) return new Response(q.get("hub.challenge") ?? "", { status: 200 });
       return new Response("verify token does not match", { status: 403 });
     }
@@ -533,9 +550,31 @@ Deno.serve(withCors(async (req) => {
     try { body = JSON.parse(raw || "{}"); } catch { body = {}; }
 
     // messages from Messenger / Instagram / WhatsApp
-    if (["page", "instagram", "whatsapp_business_account"].includes(body?.object)) return await metaWebhook(req, raw);
-    if (body?.action === "team_send") return await teamSendSocial(req, body);
+    if (["page", "instagram", "whatsapp_business_account"].includes(body?.object)) {
+      const org = await requestOrg(req, null);
+      if (!org) return new Response("unknown organisation", { status: 404, headers: cors });
+      return await runAsOrg(org, () => metaWebhook(req, raw));
+    }
+    if (body?.action === "team_send") {
+      const member = await teamUser(db, req);
+      if (!member) return json({ error: "not allowed" }, 401);
+      return await runAsOrg(member.org_id, () => teamSendSocial(member, body));
+    }
 
+    const org = await requestOrg(req, body);
+    if (!org) return json({ error: "This chat is not connected to an organisation. Copy the widget code again from Website widget." }, 404);
+    return await runAsOrg(org, () => publicAction(req, body));
+  } catch (e) {
+    if (e instanceof RateLimited) return json({ error: "Too many new chats from your network. Please try again in a few minutes." }, 429);
+    console.error(e);
+    return json({ error: "server error" }, 500);
+  }
+}));
+
+// The website chatbot and the marketing pages (no login), inside one organisation.
+// deno-lint-ignore no-explicit-any
+async function publicAction(req: Request, body: any): Promise<Response> {
+  {
     const { action, visitor_id, message, page_url, since } = body ?? {};
     const ip = clientIp(req);
     if (typeof visitor_id !== "string" || !/^[\w-]{8,100}$/.test(visitor_id)) {
@@ -652,9 +691,5 @@ Deno.serve(withCors(async (req) => {
     }
 
     return json({ error: "unknown action" }, 400);
-  } catch (e) {
-    if (e instanceof RateLimited) return json({ error: "Too many new chats from your network. Please try again in a few minutes." }, 429);
-    console.error(e);
-    return json({ error: "server error" }, 500);
   }
-}));
+}

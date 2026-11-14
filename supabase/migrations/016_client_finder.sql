@@ -2,6 +2,15 @@
 -- Run AFTER 015: Supabase → SQL Editor → paste → Run
 
 -- what you search for, e.g. "CBSE schools" in "Jaipur" for the Education offering
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 create table if not exists prospect_searches (
   id uuid primary key default gen_random_uuid(),
   query text not null,                 -- e.g. CBSE schools, real estate developers, multispeciality hospitals
@@ -17,8 +26,14 @@ create table if not exists prospect_searches (
   created_at timestamptz not null default now()
 );
 alter table prospect_searches enable row level security;
-drop policy if exists "team access" on prospect_searches;
-create policy "team access" on prospect_searches for all to authenticated using (true) with check (true);
+-- (skipped once organisations exist: 022_organizations.sql owns the security rules from then on)
+do $$
+begin
+  if to_regclass('public.organizations') is null then
+    drop policy if exists "team access" on prospect_searches;
+    create policy "team access" on prospect_searches for all to authenticated using (true) with check (true);
+  end if;
+end $$;
 
 -- organisations found become opportunities of kind "prospect"
 alter table opportunities add column if not exists kind text not null default 'requirement';   -- requirement | prospect

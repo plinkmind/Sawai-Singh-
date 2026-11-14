@@ -25,6 +25,8 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, teamUser, withCors } from "./security.ts";
+import { isUuid, orgScratch, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
+import { runAgentTask, taskBeat, type TaskHandler } from "./tasks.ts";
 import { fetchFeed, fetchFreelancer, type FoundItem } from "./feeds.ts";
 import { extractContacts, scoreItem } from "./match.ts";
 import { wantedSources } from "./auto.ts";
@@ -43,20 +45,23 @@ const cors = {
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
-const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+// "db" keeps every query inside the organisation of the current request (see tenant.ts)
+const plain = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+const db = tenantClient(plain);
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const MAX_AGE_DAYS = 30;
 const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
 const PDFS_PER_RUN = 8;       // tender documents read per run
 const AI_CHECKS_PER_RUN = 15; // new matches double-checked by the AI per run
-const budgetLeft = { pdf: PDFS_PER_RUN, ai: AI_CHECKS_PER_RUN };
+// per organisation and run (never shared between two organisations running at the same time)
+const budget = () => orgScratch("finder-budget", () => ({ pdf: PDFS_PER_RUN, ai: AI_CHECKS_PER_RUN }));
 const PDF_UA = "Mozilla/5.0 (compatible; PlinkMindBot/1.0; +https://plinkmind.world)";
 
 // Only the scheduler (secret header) or an active team member may call this
-async function caller(req: Request): Promise<{ cron: boolean; role: "admin" | "rep" } | null> {
-  if (isCronRequest(req, CRON_SECRET)) return { cron: true, role: "admin" };
+async function caller(req: Request): Promise<{ cron: boolean; role: "admin" | "rep"; org_id: string | null } | null> {
+  if (isCronRequest(req, CRON_SECRET)) return { cron: true, role: "admin", org_id: null };
   const u = await teamUser(db, req);
-  return u ? { cron: false, role: u.role } : null;
+  return u ? { cron: false, role: u.role, org_id: u.org_id } : null;
 }
 // changes to setup that only an admin may make
 const ADMIN_ACTIONS = new Set(["save_secret", "import_site"]);
@@ -127,8 +132,8 @@ async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean
         let full = `${it.summary} ${pageText(html)}`;
         // the tender document (PDF) usually has the real details: budget, last date, officer's email
         for (const pdf of pdfLinks(html, it.url).slice(0, 1)) {
-          if (budgetLeft.pdf <= 0) break;
-          budgetLeft.pdf--;
+          if (budget().pdf <= 0) break;
+          budget().pdf--;
           try {
             const doc = await readPdf(pdf, PDF_UA);
             if (doc) { full = `${full} ${doc}`; it.doc_read = true; }
@@ -483,7 +488,7 @@ async function savePost(body: any) {
   const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
   if (ai) {
     try {
-      const v = await aiCheck(ai, { title: item.title, summary: text }, offerings, settings?.company_name || "PlinkMind");
+      const v = await aiCheck(ai, { title: item.title, summary: text }, offerings, settings?.company_name || "our company");
       if (v) {
         Object.assign(row, { ai_fit: v.fit, ai_reason: v.reason, ai_checked: true });
         row.deadline = row.deadline ?? v.deadline;
@@ -615,10 +620,10 @@ async function autoLeads(rows: any[], offerings: any[], threshold: number) {
   return made;
 }
 
-async function run() {
+// part: "sources" = scan the sources for opportunities (Opportunity Finder agent),
+//       "prospects" = one due organisation search (Web Scout agent), "all" = both (Run now / old schedule)
+async function run(part: "all" | "sources" | "prospects" = "all") {
   const { offerings, minScore, autoOn, autoLeadScore, requireContact, settings } = await loadBasics();
-  budgetLeft.pdf = PDFS_PER_RUN;
-  budgetLeft.ai = AI_CHECKS_PER_RUN;
   const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
   let aiDismissed = 0;
   const sync = await syncAutoSources(offerings, autoOn).catch((e) => ({ error: String(e?.message ?? e) }));
@@ -636,8 +641,9 @@ async function run() {
   const report: { source: string; found: number; saved: number; no_contact?: number; error?: string }[] = [];
 
   // check up to 6 sources at the same time
-  const list = sources ?? [];
+  const list = part === "prospects" ? [] : (sources ?? []);
   for (let b = 0; b < list.length; b += 6) {
+    await taskBeat(list.slice(b, b + 6).map((x) => x.name).slice(0, 3).join(", "));
     await Promise.all(list.slice(b, b + 6).map(async (src) => {
       try {
         const raw = await fetchSource(src, { offerings });
@@ -662,10 +668,10 @@ async function run() {
               budget: i.budget ?? extractBudget(text),
               doc_read: !!i.doc_read,
             };
-            if (ai && budgetLeft.ai > 0 && i.score >= minScore && !src.api?.trust_all) {
-              budgetLeft.ai--;
+            if (ai && budget().ai > 0 && i.score >= minScore && !src.api?.trust_all) {
+              budget().ai--;
               try {
-                const v = await aiCheck(ai, { title: i.title, summary: i.summary ?? "" }, offerings, settings?.company_name || "PlinkMind");
+                const v = await aiCheck(ai, { title: i.title, summary: i.summary ?? "" }, offerings, settings?.company_name || "our company");
                 if (v) {
                   e.ai_fit = v.fit;
                   e.ai_reason = v.reason;
@@ -679,7 +685,7 @@ async function run() {
                 }
               } catch (err) {
                 console.error("AI check failed", (err as Error).message);
-                budgetLeft.ai = 0; // AI not reachable: skip the rest of this run
+                budget().ai = 0; // AI not reachable: skip the rest of this run
               }
             }
             extra.set(key, e);
@@ -739,17 +745,51 @@ async function run() {
       link: "/opportunities",
     });
   }
-  const prospects = await dueProspectSearch().catch((e) => ({ error: String(e?.message ?? e) }));
+  const prospects = part === "sources" ? null : await dueProspectSearch().catch((e) => ({ error: String(e?.message ?? e) }));
+  const prospectsSaved = prospects && !("error" in prospects) ? (prospects as { saved?: number }).saved ?? 0 : 0;
   // remembered for the Get started page: proves the schedule is running and shows what the last run did
-  await db.from("bot_settings").update({
-    finder_last_run: {
+  const last = part === "prospects"
+    ? { ...(settings?.finder_last_run ?? {}), at: new Date().toISOString(), prospects: prospectsSaved }
+    : {
       at: new Date().toISOString(), added, leads: leadsMade, no_contact: noContact, sources: report.length,
       problems: report.filter((r) => r.error).length,
-      prospects: prospects && !("error" in prospects) ? (prospects as { saved?: number }).saved ?? 0 : 0,
-    },
-  }).eq("id", 1);
+      prospects: part === "sources" ? Number(settings?.finder_last_run?.prospects ?? 0) : prospectsSaved,
+    };
+  await db.from("bot_settings").update({ finder_last_run: last }).eq("id", 1);
   return { added, leads: leadsMade, no_contact: noContact, require_contact: requireContact, ai_dismissed: aiDismissed, ai_used: !!ai, report, sync, prospects };
 }
+
+// ───────────── agent tasks (sent by the orchestrator) ─────────────
+const TASKS: Record<string, TaskHandler> = {
+  // Opportunity Finder: tenders, public posts, platforms and APIs that show someone needs what you sell
+  scan_sources: async () => {
+    const r = await run("sources");
+    const n = r.added;
+    const problems = r.report.filter((x) => x.error).length;
+    return {
+      leads_found: n,
+      summary: n
+        ? `Found ${n} new ${n === 1 ? "opportunity" : "opportunities"} in ${r.report.length} sources${r.leads ? `, ${r.leads} added to Leads` : ""}`
+        : problems ? `Scanned ${r.report.length} sources, nothing new; ${problems} could not be read (see Sources)` : null,
+      waiting: r.report.length ? null : "No sources to scan yet. Add what you sell in Offerings (or connect your website) and they are created automatically.",
+      sources: r.report.length, problems, no_contact: r.no_contact, ai_used: r.ai_used,
+    };
+  },
+  // Web Scout: organisations that fit the ideal customer (OpenStreetMap, Google Maps, Serper, Apollo)
+  scout_companies: async () => {
+    const { count } = await db.from("prospect_searches").select("id", { count: "exact", head: true }).eq("active", true);
+    if (!count) return { waiting: "No organisation searches yet. Connect your website, or add a search in Find clients." };
+    // deno-lint-ignore no-explicit-any
+    const p = (await run("prospects")).prospects as any;
+    if (!p) return {}; // every search has run recently
+    if (p.error) return { summary: `The search "${p.search ?? ""}" could not run: ${p.error}`, problem: true };
+    return {
+      leads_found: p.saved ?? 0,
+      summary: `Searched "${p.search}": ${p.found} found, ${p.saved} new with a contact${p.verified ? ` (${p.verified} with a checked email)` : ""}`,
+      found: p.found, saved: p.saved, no_contact: p.no_contact,
+    };
+  },
+};
 
 Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -759,6 +799,27 @@ Deno.serve(withCors(async (req) => {
 
   try {
     const body = await req.json().catch(() => ({}));
+    if (who.cron) {
+      if (body?.action === "task") {
+        const r = await runAgentTask(plain, body, TASKS);
+        return json(r.body, r.status);
+      }
+      // a schedule call without an organisation = every organisation, one after the other
+      if (body?.action === "run") return json(await runForOrgs(plain, body.org_id, () => run()));
+      if (!isUuid(body?.org_id)) return json({ error: "org_id is needed for this action" }, 400);
+    }
+    const org = who.cron ? body.org_id : who.org_id;
+    return await runAsOrg(org as string, () => handle(body, who));
+  } catch (e) {
+    console.error(e);
+    return json({ error: e instanceof Error ? e.message : "server error" }, 500);
+  }
+}));
+
+// everything a signed-in team member can ask for, inside their organisation
+// deno-lint-ignore no-explicit-any
+async function handle(body: any, who: { role: "admin" | "rep" }): Promise<Response> {
+  {
     if (ADMIN_ACTIONS.has(body?.action) && who.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
     if (body?.action === "run") return json(await run());
 
@@ -834,8 +895,5 @@ Deno.serve(withCors(async (req) => {
       return json(await importSite(body.url.trim()));
     }
     return json({ error: "unknown action" }, 400);
-  } catch (e) {
-    console.error(e);
-    return json({ error: e instanceof Error ? e.message : "server error" }, 500);
   }
-}));
+}

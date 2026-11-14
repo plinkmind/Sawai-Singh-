@@ -7,16 +7,17 @@
 // • isAdmin   true for admins. Before 020_team_roles.sql is run, everyone is
 //             treated as an admin, so the app works exactly as before.
 // • members   every active team member (for "Assign to" lists)
+// • org       the organisation they belong to { id, name, public_key, agents_state }
 // ─────────────────────────────────────────────────────────────
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { supabase } from './supabase';
 
 const TeamContext = createContext({
-  me: null, isAdmin: true, members: [], ready: false, rolesOn: false, reload: () => {}, memberName: (e) => e ?? '',
+  me: null, isAdmin: true, members: [], org: null, ready: false, rolesOn: false, reload: () => {}, memberName: (e) => e ?? '',
 });
 
 export function TeamProvider({ session, children }) {
-  const [state, setState] = useState({ me: null, members: [], ready: false, rolesOn: false });
+  const [state, setState] = useState({ me: null, members: [], org: null, ready: false, rolesOn: false });
 
   const reload = useCallback(async () => {
     const user = session?.user;
@@ -24,12 +25,14 @@ export function TeamProvider({ session, children }) {
     const { data, error } = await supabase.from('team_members').select('*').order('name', { nullsFirst: false }).order('email');
     if (error) {
       // table not there yet → old behaviour: everyone is an admin
-      setState({ me: { user_id: user.id, email: user.email, role: 'admin', active: true }, members: [], ready: true, rolesOn: false });
+      setState({ me: { user_id: user.id, email: user.email, role: 'admin', active: true }, members: [], org: null, ready: true, rolesOn: false });
       return;
     }
     const all = data ?? [];
     const me = all.find((m) => m.user_id === user.id) ?? { user_id: user.id, email: user.email, role: 'rep', active: false };
-    setState({ me, members: all, ready: true, rolesOn: true });
+    // the signed-in person's organisation (the database only ever shows their own)
+    const { data: org } = await supabase.from('organizations').select('id, name, public_key, agents_state, agents_state_at').maybeSingle();
+    setState({ me, members: all, org: org ?? null, ready: true, rolesOn: true });
   }, [session?.user]);
 
   useEffect(() => {

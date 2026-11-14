@@ -12,9 +12,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'supabase', 'functions');
 const SHARED = {
-  'ai.ts': ['chat', 'finder', 'autopilot'],
+  'ai.ts': ['chat', 'finder', 'autopilot', 'orchestrator'],
   'extras.ts': ['chat', 'autopilot'],
-  'security.ts': ['chat', 'finder', 'notify', 'autopilot'],
+  'security.ts': ['chat', 'finder', 'notify', 'autopilot', 'orchestrator'],
+  'tenant.ts': ['chat', 'finder', 'notify', 'autopilot', 'orchestrator'],
+  'tasks.ts': ['finder', 'notify', 'autopilot', 'orchestrator'],
 };
 const header = (name) =>
   `// GENERATED from supabase/functions/_shared/${name} by npm run sync:shared. Do not edit here.\n`;

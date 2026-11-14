@@ -3,6 +3,15 @@
 -- which step each email was; without this column they still work, without the step).
 -- Safe to run again.
 
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 alter table email_log add column if not exists step text;   -- first | followup | reply | manual
 create index if not exists email_log_perf_idx on email_log (kind, created_at desc);
 create index if not exists email_log_opp_idx on email_log (opportunity_id, created_at);

@@ -1,0 +1,199 @@
+// End-to-end check: real Postgres + real PostgREST + the five edge functions under Deno.
+// Not part of "npm run check" (it needs binaries). Run:
+//   PG_MODULE=/path/to/node_modules/embedded-postgres/dist/index.js POSTGREST=/path/to/postgrest DENO=/path/to/deno node tests/e2e/run.mjs
+// A tiny gateway stands in for Supabase: /rest/v1 → PostgREST, /auth/v1 → a fake login service, /functions/v1/<name> → Deno.
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, cpSync, writeFileSync, readdirSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const { default: EmbeddedPostgres } = await import(process.env.PG_MODULE);
+const PGPORT = 54329, RESTPORT = 54330, GATE = 54300;
+const FN_PORTS = { chat: 54311, finder: 54312, notify: 54313, autopilot: 54314, orchestrator: 54315 };
+const JWT_SECRET = 'e2e-secret-e2e-secret-e2e-secret-1234';
+const CRON = 'cron-e2e';
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const jwt = (payload) => { const h = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(payload)}`; return `${h}.${crypto.createHmac('sha256', JWT_SECRET).update(h).digest('base64url')}`; };
+const SERVICE_KEY = jwt({ role: 'service_role', exp: 4102444800 });
+const kids = [];
+const tmp = mkdtempSync(join(tmpdir(), 'pm-e2e-'));
+chmodSync(tmp, 0o777); // Postgres refuses to run as root; its own user must reach the folder
+
+const pg = new EmbeddedPostgres({ databaseDir: join(tmp, 'pg'), user: 'postgres', password: 'pw', port: PGPORT, persistent: false, createPostgresUser: process.getuid?.() === 0, onLog: () => {}, onError: () => {} });
+await pg.initialise(); await pg.start(); await pg.createDatabase('app');
+const env = { ...process.env, PGPASSWORD: 'pw' };
+const psql = (sql) => execFileSync('psql', ['-h', '127.0.0.1', '-p', String(PGPORT), '-U', 'postgres', '-d', 'app', '-v', 'ON_ERROR_STOP=1', '-qAt', '-c', sql], { env }).toString().trim();
+const psqlFile = (f) => execFileSync('psql', ['-h', '127.0.0.1', '-p', String(PGPORT), '-U', 'postgres', '-d', 'app', '-v', 'ON_ERROR_STOP=1', '-q', '-f', f], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+
+psql(`create extension if not exists pgcrypto;
+  create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
+  create role authenticator login password 'pw' noinherit; grant anon, authenticated, service_role to authenticator;
+  create schema auth;
+  create table auth.users (id uuid primary key default gen_random_uuid(), email text unique, raw_user_meta_data jsonb not null default '{}', created_at timestamptz default now());
+  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claims', true)::json->>'sub','')::uuid $$;
+  grant usage on schema public, auth to anon, authenticated, service_role;
+  alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+  alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+  alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
+  create publication supabase_realtime;
+  insert into auth.users (email) values ('owner@first.test');`);
+for (const f of readdirSync(join(ROOT, 'supabase/migrations')).sort()) {
+  if (/^(006|011|014|024)_/.test(f)) continue;
+  psqlFile(join(ROOT, 'supabase/migrations', f));
+}
+psql(`insert into auth.users (email, raw_user_meta_data) values ('boss@acme.test', '{"company":"Acme Drones"}')`);
+const OWNER = psql(`select id from auth.users where email='owner@first.test'`);
+const ACME_USER = psql(`select id from auth.users where email='boss@acme.test'`);
+const ORG1 = psql(`select id from organizations where is_default`);
+const ORG2 = psql(`select id from organizations where not is_default`);
+const KEY2 = psql(`select public_key from organizations where id='${ORG2}'`);
+const TOKENS = { 'tok-owner': { id: OWNER, email: 'owner@first.test' }, 'tok-acme': { id: ACME_USER, email: 'boss@acme.test' } };
+
+writeFileSync(join(tmp, 'postgrest.conf'), `db-uri = "postgres://authenticator:pw@127.0.0.1:${PGPORT}/app"\ndb-schemas = "public"\ndb-anon-role = "anon"\njwt-secret = "${JWT_SECRET}"\nserver-port = ${RESTPORT}\n`);
+kids.push(spawn(process.env.POSTGREST, [join(tmp, 'postgrest.conf')], { stdio: 'ignore' }));
+
+// functions run from a clean copy (so Deno doesn't pick up the repo's package.json)
+cpSync(join(ROOT, 'supabase/functions'), join(tmp, 'functions'), { recursive: true });
+const fnLogs = {};
+for (const [name, port] of Object.entries(FN_PORTS)) {
+  const k = spawn(process.env.DENO, ['run', '-A', '--quiet', join(tmp, 'functions', name, 'index.ts')], {
+    env: { ...process.env, DENO_SERVE_ADDRESS: `tcp:127.0.0.1:${port}`, SUPABASE_URL: `http://127.0.0.1:${GATE}`, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, CRON_SECRET: CRON, NO_COLOR: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  fnLogs[name] = '';
+  k.stdout.on('data', (d) => { fnLogs[name] += d; }); k.stderr.on('data', (d) => { fnLogs[name] += d; });
+  kids.push(k);
+}
+
+const pipe = (req, res, port, path) => {
+  const p = http.request({ host: '127.0.0.1', port, path, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${port}` } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+  p.on('error', (e) => { res.writeHead(502); res.end(String(e)); });
+  req.pipe(p);
+};
+const gateway = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  if (u.pathname.startsWith('/rest/v1')) return pipe(req, res, RESTPORT, req.url.slice('/rest/v1'.length) || '/');
+  const fn = u.pathname.match(/^\/functions\/v1\/(\w+)/)?.[1];
+  if (fn && FN_PORTS[fn]) return pipe(req, res, FN_PORTS[fn], '/' + u.search);
+  if (u.pathname === '/auth/v1/user') {
+    const t = TOKENS[(req.headers.authorization ?? '').replace(/^Bearer /, '')];
+    res.writeHead(t ? 200 : 401, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify(t ?? { message: 'bad token' }));
+  }
+  if (u.pathname === '/auth/v1/invite') {
+    let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => {
+      const email = JSON.parse(b).email;
+      const id = psql(`insert into auth.users (email) values ('${email}') returning id`).split('\n')[0];
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, email }));
+    });
+    return;
+  }
+  res.writeHead(404); res.end('no');
+}).listen(GATE);
+
+const call = async (fn, body, { token, cron, query = '' } = {}) => {
+  const res = await fetch(`http://127.0.0.1:${GATE}/functions/v1/${fn}${query}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(cron ? { 'x-cron-secret': CRON } : {}) }, body: JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+const waitUp = async () => {
+  for (let i = 0; i < 240; i++) {
+    try {
+      const ok = await Promise.all([fetch(`http://127.0.0.1:${RESTPORT}/`), ...Object.values(FN_PORTS).map((p) => fetch(`http://127.0.0.1:${p}/`, { method: 'OPTIONS' }))]);
+      if (ok.every((r) => r.status < 500)) return;
+    } catch { /* not yet */ }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error('services did not start:\n' + JSON.stringify(fnLogs, null, 1));
+};
+
+let failed = false;
+const step = async (name, fn) => { try { await fn(); console.log('ok   ', name); } catch (e) { failed = true; console.log('FAIL ', name, '\n     ', e.message); } };
+try {
+  await waitUp();
+
+  await step('requests without a login or secret are refused', async () => {
+    for (const fn of ['finder', 'notify', 'autopilot', 'orchestrator']) assert.equal((await call(fn, { action: 'run' })).status, 401, fn);
+    assert.equal((await call('finder', { action: 'task', task_id: crypto.randomUUID() }, { token: 'tok-acme' })).status >= 400, true);
+  });
+
+  await step('chat widget: no key → first organisation, key → that organisation, wrong key → nothing', async () => {
+    assert.equal((await call('chat', { action: 'init', visitor_id: 'visitor-aaaa-1111' })).status, 200);
+    assert.equal((await call('chat', { action: 'init', visitor_id: 'visitor-bbbb-2222', org: KEY2 })).status, 200);
+    assert.equal((await call('chat', { action: 'send', visitor_id: 'visitor-bbbb-2222', org: KEY2, message: 'Hello, my email is buyer@corp.test' })).status, 200);
+    assert.equal((await call('chat', { action: 'init', visitor_id: 'visitor-cccc-3333', org: 'deadbeefdeadbeefdeadbeef' })).status, 404);
+    assert.equal(psql(`select count(*) from conversations where org_id='${ORG1}'`), '1');
+    assert.equal(psql(`select count(*) from conversations where org_id='${ORG2}'`), '1');
+    assert.equal(psql(`select count(*) from messages where org_id='${ORG2}' and role='visitor'`), '1');
+    assert.equal(psql(`select count(*) from messages m join conversations c on c.id=m.conversation_id where m.org_id<>c.org_id`), '0');
+  });
+
+  await step('a member only reaches their own organisation through the functions', async () => {
+    const r = await call('finder', { action: 'save_post', url: 'https://example.org/post/1', title: 'Need drone survey vendor', text: 'We are looking for a drone survey vendor, contact buyer@corp.test' }, { token: 'tok-acme' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(psql(`select count(*) from opportunities where org_id='${ORG2}'`), '1');
+    assert.equal(psql(`select count(*) from opportunities where org_id='${ORG1}'`), '0');
+    // the same address saved by the other organisation is its own row (dedupe is per organisation)
+    const r2 = await call('finder', { action: 'save_post', url: 'https://example.org/post/1', title: 'Need drone survey vendor', text: 'We are looking for a drone survey vendor' }, { token: 'tok-owner' });
+    assert.equal(r2.status, 200, JSON.stringify(r2.body));
+    assert.equal(r2.body.already, undefined);
+    assert.equal(psql(`select count(*) from opportunities`), '2');
+    const s = await call('autopilot', { action: 'save_secret', name: 'serper_key', value: 'k-acme' }, { token: 'tok-acme' });
+    assert.equal(s.status, 200, JSON.stringify(s.body));
+    assert.equal(psql(`select org_id from app_secrets`), ORG2);
+    assert.equal(psql(`select has_secret->>'serper_key' from bot_settings where org_id='${ORG1}'`), '');
+  });
+
+  await step('invitation joins the inviter\'s organisation', async () => {
+    const r = await call('notify', { action: 'invite_member', email: 'rep@acme.test', role: 'rep', name: 'Rep' }, { token: 'tok-acme' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(psql(`select org_id || ' ' || role from team_members where email='rep@acme.test'`), `${ORG2} rep`);
+    assert.equal(psql(`select count(*) from organizations`), '2');
+    assert.equal(psql(`select count(*) from org_invites`), '0');
+    const again = await call('notify', { action: 'invite_member', email: 'rep@acme.test' }, { token: 'tok-owner' });
+    assert.equal(again.status, 400);
+  });
+
+  await step('orchestrator tick: plans, hands out and finishes every agent task for the running organisation only', async () => {
+    const r = await call('orchestrator', { action: 'tick' }, { cron: true });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.planned, 6);
+    assert.equal(r.body.started.length, 6, JSON.stringify(r.body.started));
+    for (let i = 0; i < 120 && psql(`select count(*) from agent_tasks where status='running'`) !== '0'; i++) await new Promise((x) => setTimeout(x, 500));
+    console.log(psql(`select agent || ' | ' || kind || ' | ' || status || ' | attempts ' || attempts || ' | ' || coalesce(left(error,70), left(result::text,90),'') from agent_tasks order by agent`).replace(/^/gm, '        '));
+    assert.equal(psql(`select count(*) from agent_tasks where org_id='${ORG2}'`), '0', 'stopped organisation got tasks');
+    assert.equal(psql(`select count(*) from agent_tasks where status='running'`), '0');
+    assert.equal(psql(`select count(*) from agent_tasks where status='done' and kind in ('reminders','qualify_leads','outreach','scout_companies')`), '4');
+    assert.equal(psql(`select status from agents where org_id='${ORG1}' and kind='sales_rep'`), 'waiting');
+    assert.match(psql(`select waiting_for from agents where org_id='${ORG1}' and kind='sales_rep'`), /switched off/);
+    assert.equal(psql(`select count(*) from agent_runs where status='running'`), '0');
+    const again = await call('orchestrator', { action: 'tick' }, { cron: true });
+    assert.equal(again.body.planned, 0, 'nothing is due straight after');
+  });
+
+  await step('start for the second organisation: admin RPC + kick; a task cannot be run twice', async () => {
+    const rest = (path, token, body) => fetch(`http://127.0.0.1:${GATE}/rest/v1/rpc/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${jwt({ role: 'authenticated', sub: token, exp: 4102444800 })}` }, body: JSON.stringify(body) });
+    assert.equal((await rest('set_agents_state', ACME_USER, { p_state: 'running' })).status, 200);
+    assert.equal((await rest('claim_agent_tasks', ACME_USER, {})).status >= 400, true, 'a member could claim tasks');
+    const k = await call('orchestrator', { action: 'kick' }, { token: 'tok-acme' });
+    assert.equal(k.status, 200, JSON.stringify(k.body));
+    assert.equal(k.body.started.length, 6);
+    assert.equal(k.body.started.every((s) => psql(`select org_id from agent_tasks where id='${s.task}'`) === ORG2), true);
+    for (let i = 0; i < 120 && psql(`select count(*) from agent_tasks where status='running'`) !== '0'; i++) await new Promise((x) => setTimeout(x, 500));
+    const done = psql(`select id from agent_tasks where status='done' limit 1`);
+    assert.equal((await call('notify', { action: 'task', task_id: done }, { cron: true })).status, 409);
+    console.log(psql(`select agent || ' | ' || level || ' | ' || message from agent_activity where org_id='${ORG2}' order by id`).replace(/^/gm, '        '));
+  });
+} finally {
+  if (failed || process.env.E2E_LOGS) for (const [n, l] of Object.entries(fnLogs)) if (l.trim()) console.log(`--- ${n} log ---\n${l.slice(-1500)}`);
+  for (const k of kids) k.kill();
+  gateway.close();
+  await pg.stop().catch(() => {});
+}
+process.exit(failed ? 1 : 0);

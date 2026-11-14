@@ -173,7 +173,7 @@ export function greetingReply(k: Knowledge): Reply {
   return {
     content:
       k.settings?.greeting ||
-      `Hi! 👋 Welcome to ${k.settings?.company_name ?? "PlinkMind"}. What are you interested in? Pick an option or type your question.`,
+      `Hi! 👋 Welcome to ${k.settings?.company_name ?? "our company"}. What are you interested in? Pick an option or type your question.`,
     options: menuOptions(k),
   };
 }

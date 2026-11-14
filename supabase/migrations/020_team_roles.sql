@@ -10,6 +10,15 @@
 -- start as reps. Safe to run again.
 
 -- ───────────── team members ─────────────
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 create table if not exists team_members (
   user_id          uuid primary key references auth.users(id) on delete cascade,
   email            text not null unique,

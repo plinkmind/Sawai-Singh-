@@ -9,8 +9,9 @@
     "preview": "vite preview",
     "sync:shared": "node scripts/sync-shared.mjs",
     "check:shared": "node scripts/sync-shared.mjs --check",
-    "test": "node --test --experimental-strip-types --import ./tests/setup/register.mjs \"tests/**/*.test.mjs\"",
-    "check": "npm run check:shared && npm test && npm run build"
+    "test": "node --test --experimental-strip-types --import ./tests/setup/register.mjs \"tests/*.test.mjs\" \"tests/db/*.test.mjs\"",
+    "check": "npm run check:shared && npm test && npm run build",
+    "test:e2e": "node tests/e2e/run.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
@@ -20,6 +21,7 @@
     "react-router-dom": "^6.28.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.16",
     "@vitejs/plugin-react": "^4.3.4",
     "vite": "^5.4.11"
   }

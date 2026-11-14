@@ -1,6 +1,15 @@
 -- PlinkMind Sales — database schema
 -- Run this once in Supabase: Dashboard → SQL Editor → paste → Run
 
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 create extension if not exists pgcrypto;
 
 -- ───────────── Knowledge: what the bot is allowed to talk about ─────────────
@@ -115,9 +124,11 @@ alter table leads         enable row level security;
 alter table conversations enable row level security;
 alter table messages      enable row level security;
 
+-- (skipped once organisations exist: 022_organizations.sql owns the security rules from then on)
 do $$
 declare t text;
 begin
+  if to_regclass('public.organizations') is not null then return; end if;
   foreach t in array array['offerings','events','faqs','bot_settings','leads','conversations','messages'] loop
     execute format('drop policy if exists "team access" on %I', t);
     execute format('create policy "team access" on %I for all to authenticated using (true) with check (true)', t);

@@ -95,7 +95,7 @@ export function templateProposal(lead: any, offering: any, company: string): Pro
 
 export async function aiProposal(ai: AIConfig, lead: any, offering: any, settings: any, faqs: any[]): Promise<ProposalDraft | null> {
   const facts = [
-    `Company: ${settings.company_name || "PlinkMind"} — ${settings.about ?? ""}`,
+    `Company: ${settings.company_name || "our company"} — ${settings.about ?? ""}`,
     offering ? `Offering: ${offering.name}. ${offering.description ?? ""} Uses: ${offering.use_cases ?? ""} Best for: ${offering.target_customers ?? ""} Price: ${offering.price_range ?? "on request"}` : "",
     ...faqs.slice(0, 12).map((f) => `Q: ${f.question} A: ${f.answer}`),
   ].join("\n");

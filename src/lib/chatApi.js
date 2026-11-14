@@ -14,11 +14,17 @@ export function getVisitorId() {
   }
 }
 
+// The organisation this chat belongs to: ?org=… in the page address (the widget
+// code adds it). Without it the chat belongs to the first organisation, as before.
+export function chatOrg() {
+  try { return new URLSearchParams(window.location.search).get('org') || undefined; } catch { return undefined; }
+}
+
 export async function callChat(body) {
   const res = await fetch(CHAT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: SUPABASE_KEY },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ org: chatOrg(), ...body }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Something went wrong');

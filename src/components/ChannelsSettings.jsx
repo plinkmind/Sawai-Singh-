@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { MessageCircle, Copy, Check, CheckCircle2, KeyRound, CalendarDays, FlaskConical, Upload } from 'lucide-react';
 import { supabase, SUPABASE_URL, timeAgo } from '../lib/supabase';
 import { invokeFn } from './AutopilotSettings';
+import { useTeam } from '../lib/team';
 
 function CopyField({ label, value, help }) {
   const [ok, setOk] = useState(false);
@@ -46,6 +47,7 @@ const CH = [
 ];
 
 export default function ChannelsSettings() {
+  const { org } = useTeam();
   const [s, setS] = useState(null);
   const [msg, setMsg] = useState('');
   const [calMsg, setCalMsg] = useState('');
@@ -104,7 +106,7 @@ export default function ChannelsSettings() {
 
       <h3 className="ap-sub">1. Webhook (paste these in your Meta app)</h3>
       <div className="form-grid">
-        <CopyField label="Callback URL" value={`${SUPABASE_URL}/functions/v1/chat`} help="Meta app → Messenger / Instagram / WhatsApp → Webhooks." />
+        <CopyField label="Callback URL" value={`${SUPABASE_URL}/functions/v1/chat${org?.public_key ? `?org=${org.public_key}` : ''}`} help="Meta app → Messenger / Instagram / WhatsApp → Webhooks." />
         <CopyField label="Verify token" value={s.meta_verify_token ?? ''} help="Paste exactly this in the same Meta screen." />
       </div>
 

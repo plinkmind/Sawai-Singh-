@@ -19,7 +19,9 @@
 // deno-lint-ignore-file no-explicit-any
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { ADMIN_ONLY, isCronRequest, teamUser, validWebhookKey, webhookKey, withCors } from "./security.ts";
+import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, validWebhookKey, webhookKey, withCors } from "./security.ts";
+import { runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
+import { runAgentTask, stopRequested, type TaskHandler } from "./tasks.ts";
 import { aiChat, loadAIConfig, parseJsonLoose, type AIConfig } from "./ai.ts";
 import {
   addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar,
@@ -39,7 +41,9 @@ const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-const db = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+// "db" keeps every query inside the organisation of the current request (see tenant.ts)
+const plain = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+const db = tenantClient(plain);
 const BREVO_API_KEY = Deno.env.get("BREVO_API_KEY") ?? "";
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const SITE_URL = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
@@ -129,7 +133,7 @@ async function brevoSend(s: any, o: { to: string; subject: string; text: string;
   const to = testMode ? testTo : o.to;
   const subject = testMode ? `[TEST → ${o.to}] ${o.subject}` : o.subject;
   const payload: any = {
-    sender: { name: String(s.sender_name || "PlinkMind"), email: String(s.sender_email) },
+    sender: { name: String(s.sender_name || "Sales team"), email: String(s.sender_email) },
     to: [{ email: to }],
     replyTo: { email: o.replyTo },
     subject,
@@ -161,7 +165,7 @@ async function emailTeam(s: any, subject: string, text: string, attachments?: At
       method: "POST",
       headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({
-        sender: { name: s.sender_name || "PlinkMind", email: s.sender_email },
+        sender: { name: s.sender_name || "Sales team", email: s.sender_email },
         to: to.map((email) => ({ email })),
         subject: subject.slice(0, 200),
         textContent: text,
@@ -221,6 +225,7 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
       continue;
     }
     if (perRun <= 0) break;
+    if (await stopRequested()) { out.stopped = true; break; } // an admin pressed Pause / Stop
 
     const { data: blocked } = await db.from("do_not_contact").select("email").eq("email", email).maybeSingle();
     if (blocked) {
@@ -288,6 +293,7 @@ async function followUps(s: any, k: any, budget: { left: number }, out: any) {
     .lt("bot_last_at", new Date(Date.now() - days * 86400000).toISOString()).order("bot_last_at").limit(60);
 
   for (const opp of opps ?? []) {
+    if (await stopRequested()) { out.stopped = true; break; } // an admin pressed Pause / Stop
     const { data: conv } = await db.from("conversations").select("*").eq("id", opp.conversation_id).maybeSingle();
     if (!conv) {
       await db.from("opportunities").update({ bot_stage: "human" }).eq("id", opp.id);
@@ -509,7 +515,7 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
       // calendar invite for the client and the team (opens in Google / Outlook / Apple calendar)
       const ics = makeIcs({
         uid: `${conv.id}-${slot.iso}`, startIso: slot.iso, minutes: 30,
-        title: `${s.company_name || "PlinkMind"} × ${lead.organization || lead.name || "call"}`,
+        title: `${s.company_name || "our company"} × ${lead.organization || lead.name || "call"}`,
         description: `Call about: ${topic ?? "your requirement"}${lead.phone ? `\nPhone: ${lead.phone}` : ""}`,
         url: meet, organizer: String(s.sender_email), attendee: who,
       });
@@ -563,8 +569,9 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
 }
 
 // ───────────── Brevo inbound webhook ─────────────
+// A reply arrives without a login, so first find WHICH organisation's conversation
+// it answers (by the token in the reply address), then handle it inside that organisation.
 async function inbound(body: any) {
-  const s = await getSettings();
   const results: any[] = [];
   for (const item of (body?.items ?? []).slice(0, 20)) {
     const addrs = [
@@ -578,26 +585,35 @@ async function inbound(body: any) {
       results.push({ skipped: "spam" });
       continue;
     }
-    let conv: any = null;
-    if (token) conv = (await db.from("conversations").select("*").eq("email_token", token).maybeSingle()).data;
-    if (!conv && from) {
-      conv = (await db.from("conversations").select("*").eq("channel", "email").eq("contact_email", from)
-        .order("last_message_at", { ascending: false }).limit(1).maybeSingle()).data;
+    let ref: { id: string; org_id: string } | null = null;
+    if (token) ref = (await plain.from("conversations").select("id, org_id").eq("email_token", token).maybeSingle()).data;
+    if (!ref && from) {
+      // no token: only when exactly ONE organisation is talking to this address (never guess between two)
+      const { data: cands } = await plain.from("conversations").select("id, org_id").eq("channel", "email").eq("contact_email", from)
+        .order("last_message_at", { ascending: false }).limit(20);
+      const orgs = new Set((cands ?? []).map((c: any) => c.org_id));
+      if (orgs.size === 1) ref = cands![0];
     }
-    if (!conv) {
-      await alert(s, "info", `Email reply from ${from || "unknown"} (no matching conversation)`, String(item.ExtractedMarkdownMessage ?? item.RawTextBody ?? "").slice(0, 400), "/inbox", true);
+    if (!ref) {
+      console.warn(`[inbound] reply from ${from || "unknown"} matches no conversation; ignored`);
       results.push({ skipped: "no conversation" });
       continue;
     }
-    const text = String(item.ExtractedMarkdownMessage || item.RawTextBody || "").trim();
-    try {
-      results.push(await handleReply(conv, { text, subject: String(item.Subject ?? ""), messageId: item.MessageId ?? null, from }));
-    } catch (e) {
-      console.error(e);
-      await db.from("conversations").update({ status: "human" }).eq("id", conv.id);
-      await alert(s, "info", `Reply from ${conv.contact_email} needs you`, `The bot hit a problem: ${(e as Error).message}`, `/inbox?c=${conv.id}`, true);
-      results.push({ error: (e as Error).message });
-    }
+    const found = ref;
+    results.push(await runAsOrg(found.org_id, async () => {
+      const s = await getSettings();
+      const { data: conv } = await db.from("conversations").select("*").eq("id", found.id).maybeSingle();
+      if (!conv) return { skipped: "no conversation" };
+      const text = String(item.ExtractedMarkdownMessage || item.RawTextBody || "").trim();
+      try {
+        return await handleReply(conv, { text, subject: String(item.Subject ?? ""), messageId: item.MessageId ?? null, from });
+      } catch (e) {
+        console.error(e);
+        await db.from("conversations").update({ status: "human" }).eq("id", conv.id);
+        await alert(s, "info", `Reply from ${conv.contact_email} needs you`, `The bot hit a problem: ${(e as Error).message}`, `/inbox?c=${conv.id}`, true);
+        return { error: (e as Error).message };
+      }
+    }));
   }
   return { results };
 }
@@ -683,7 +699,7 @@ async function scoreLeads(ids: string[] | null) {
     const last = [lead.updated_at, conv?.last_message_at].filter(Boolean).sort().at(-1) ?? null;
     let t = null;
     if (ai && aiUsed < 20) {
-      try { t = await aiTemperature(ai, lead, history, s.company_name || "PlinkMind"); aiUsed++; } catch { /* rules below */ }
+      try { t = await aiTemperature(ai, lead, history, s.company_name || "our company"); aiUsed++; } catch { /* rules below */ }
     }
     t = t ?? ruleTemperature(lead, last);
     const patch: any = { temperature: t.temperature, ai_note: t.note, ai_scored_at: new Date(Date.now()).toISOString() };
@@ -704,7 +720,7 @@ async function draftProposal(leadId: string) {
   const ai = await loadAIConfig(db).catch(() => null);
   let draft = null;
   if (ai) { try { draft = await aiProposal(ai, lead, offering, s, k.faqs); } catch { /* template below */ } }
-  return { draft: draft ?? templateProposal(lead, offering, s.company_name || "PlinkMind"), offering, settings: { company_name: s.company_name, website: s.website, contact_phone: s.contact_phone, contact_email: s.contact_email || s.sender_email } };
+  return { draft: draft ?? templateProposal(lead, offering, s.company_name || "our company"), offering, settings: { company_name: s.company_name, website: s.website, contact_phone: s.contact_phone, contact_email: s.contact_email || s.sender_email } };
 }
 
 // ───────────── Email open / click / bounce tracking (Brevo webhook) ─────────────
@@ -716,8 +732,9 @@ async function brevoEvent(body: any) {
     const kind = String(ev?.event ?? "").toLowerCase();
     if (!id) continue;
     const ids = [id, id.replace(/^<|>$/g, ""), `<${id.replace(/^<|>$/g, "")}>`];
-    const { data: logs } = await db.from("email_log").select("id, opportunity_id, opened_at, to_email").in("provider_id", ids).limit(5);
-    for (const log of logs ?? []) {
+    // the event has no login: the email's own log row says which organisation it belongs to
+    const { data: logs } = await plain.from("email_log").select("id, org_id, opportunity_id, opened_at, to_email").in("provider_id", ids).limit(5);
+    for (const log of logs ?? []) await runAsOrg(log.org_id, async () => {
       const now = new Date(Date.now()).toISOString();
       if (["opened", "unique_opened", "proxy_open", "unique_proxy_open", "click"].includes(kind)) {
         await db.from("email_log").update(kind === "click" ? { clicked_at: now, opened_at: log.opened_at ?? now } : { opened_at: log.opened_at ?? now }).eq("id", log.id);
@@ -731,7 +748,7 @@ async function brevoEvent(body: any) {
         }
       }
       done++;
-    }
+    });
   }
   return { ok: true, updated: done };
 }
@@ -789,14 +806,60 @@ Deno.serve(withCors(async (req) => {
     }
 
     const isCron = isCronRequest(req, CRON_SECRET);
-    if (body?.action === "run" && isCron) return json(await run());
-    if (body?.action === "score_leads" && isCron) return json(await scoreLeads(null));
+    if (isCron) {
+      if (body?.action === "task") {
+        const r = await runAgentTask(plain, body, TASKS);
+        return json(r.body, r.status);
+      }
+      // a schedule call without an organisation = every organisation, one after the other
+      if (body?.action === "run") return json(await runForOrgs(plain, body.org_id, () => run()));
+      if (body?.action === "score_leads") return json(await runForOrgs(plain, body.org_id, () => scoreLeads(null)));
+      return json({ error: "unknown action" }, 400);
+    }
 
     const member = await teamUser(db, req);
     if (!member) return json({ error: "not allowed" }, 401);
     if (ADMIN_ACTIONS.has(body?.action) && member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
-    const user = member.email;
+    return await runAsOrg(member.org_id, () => handle(body, member));
+  } catch (e) {
+    console.error(e);
+    return json({ error: e instanceof Error ? e.message : "server error" }, 500);
+  }
+}));
 
+// ───────────── agent tasks (sent by the orchestrator) ─────────────
+const TASKS: Record<string, TaskHandler> = {
+  // AI Sales Representative: first emails and follow-ups (replies are answered the moment they arrive)
+  outreach: async () => {
+    // deno-lint-ignore no-explicit-any
+    const r = (await run()) as any;
+    if (r.off) return { waiting: "Emailing prospects is switched off. Turn on Autopilot in Bot knowledge → Autopilot when you want this agent to send emails." };
+    if (r.error) return { waiting: String(r.error) };
+    const parts = [
+      r.emailed ? `emailed ${r.emailed} new ${r.emailed === 1 ? "prospect" : "prospects"}` : "",
+      r.followups ? `sent ${r.followups} follow-up${r.followups === 1 ? "" : "s"}` : "",
+      r.wasted ? `closed ${r.wasted} with no interest` : "",
+    ].filter(Boolean);
+    const problems = (r.errors ?? []).length;
+    return {
+      summary: parts.length || problems
+        ? `${parts.length ? parts.join(", ").replace(/^./, (c: string) => c.toUpperCase()) : "No emails sent"}${problems ? `; ${problems} could not be sent: ${String(r.errors[0]).slice(0, 160)}` : ""}`
+        : null,
+      emailed: r.emailed, followups: r.followups, no_email: r.no_email, daily_left: r.daily_left, working_hours: r.working_hours, stopped: !!r.stopped,
+    };
+  },
+  // Lead Qualification: hot / warm / cold and the next step for every open lead
+  qualify_leads: async () => {
+    const r = await scoreLeads(null);
+    return { summary: r.scored ? `Checked ${r.scored} ${r.scored === 1 ? "lead" : "leads"}${r.ai ? " with AI" : " with the built-in rules"}` : null, scored: r.scored, ai: r.ai };
+  },
+};
+
+// everything a signed-in team member can ask for, inside their organisation
+// deno-lint-ignore no-explicit-any
+async function handle(body: any, member: TeamUser): Promise<Response> {
+  const user = member.email;
+  {
     switch (body?.action) {
       case "run":
         return json(await run());
@@ -873,8 +936,5 @@ Deno.serve(withCors(async (req) => {
       }
     }
     return json({ error: "unknown action" }, 400);
-  } catch (e) {
-    console.error(e);
-    return json({ error: e instanceof Error ? e.message : "server error" }, 500);
   }
-}));
+}

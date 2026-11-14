@@ -2,6 +2,15 @@
 -- Run AFTER 001 and 002: Supabase → SQL Editor → paste → Run
 
 -- people you contact personally (principals, coordinators, school group owners)
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 create table if not exists prospects (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -45,7 +54,13 @@ create index if not exists outreach_log_sent_idx on outreach_log (sent_at desc);
 alter table prospects    enable row level security;
 alter table outreach_log enable row level security;
 
-drop policy if exists "team access" on prospects;
-create policy "team access" on prospects for all to authenticated using (true) with check (true);
-drop policy if exists "team access" on outreach_log;
-create policy "team access" on outreach_log for all to authenticated using (true) with check (true);
+-- (skipped once organisations exist: 022_organizations.sql owns the security rules from then on)
+do $$
+begin
+  if to_regclass('public.organizations') is null then
+    drop policy if exists "team access" on prospects;
+    create policy "team access" on prospects for all to authenticated using (true) with check (true);
+    drop policy if exists "team access" on outreach_log;
+    create policy "team access" on outreach_log for all to authenticated using (true) with check (true);
+  end if;
+end $$;

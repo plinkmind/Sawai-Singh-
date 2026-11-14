@@ -3,6 +3,15 @@
 
 -- 1. Contact rule: only keep opportunities, organisations and leads that have an email or a phone number.
 --    Turn it off in Bot knowledge → Company if you also want results without contact details.
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 alter table bot_settings add column if not exists require_contact boolean not null default true;
 
 -- 2. Get started page: where you sell (used to build "Find clients" searches automatically)

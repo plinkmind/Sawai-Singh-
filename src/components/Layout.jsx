@@ -2,7 +2,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, MessagesSquare, KanbanSquare, Send, TrendingUp, Boxes, CalendarDays, BookOpen, Code2, LogOut, Menu, X,
-  Radar, PhoneCall, Building2, Rocket, Rss, Users, MailCheck,
+  Radar, PhoneCall, Building2, Rocket, Rss, Users, MailCheck, Bot,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import Logo from '../components/Logo';
@@ -15,6 +15,7 @@ const NAV = [
   { section: 'Overview', items: [
     { to: '/setup', label: 'Get started', icon: Rocket, badge: 'setup', admin: true },
     { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+    { to: '/agents', label: 'AI Agents', icon: Bot },
     { to: '/insights', label: 'Insights', icon: TrendingUp },
     { to: '/email-performance', label: 'Email performance', icon: MailCheck },
   ] },
@@ -43,7 +44,7 @@ export default function Layout({ session }) {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const { toasts, dismiss } = useAlerts();
-  const { me, isAdmin, ready, rolesOn } = useTeam();
+  const { me, isAdmin, ready, rolesOn, org } = useTeam();
   const nav = NAV
     .map((g) => ({ ...g, items: g.items.filter((i) => isAdmin || !i.admin) }))
     .filter((g) => g.items.length);
@@ -79,7 +80,7 @@ export default function Layout({ session }) {
           <Logo size={36} />
           <div>
             <div className="brand-name">PlinkMind</div>
-            <div className="brand-sub">Sales & Marketing</div>
+            <div className="brand-sub">{org?.name || 'Sales & Marketing'}</div>
           </div>
           <button className="icon-btn only-mobile" onClick={() => setOpen(false)}><X size={18} /></button>
         </div>

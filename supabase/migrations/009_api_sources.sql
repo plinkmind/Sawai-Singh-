@@ -1,6 +1,15 @@
 -- PlinkMind Sales — API sources (connect any platform's API with your own API key)
 -- Run AFTER 008: Supabase → SQL Editor → paste → Run
 
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 alter table opportunity_sources drop constraint if exists opportunity_sources_kind_check;
 alter table opportunity_sources add constraint opportunity_sources_kind_check check (kind in ('rss', 'freelancer', 'webpage', 'api'));
 

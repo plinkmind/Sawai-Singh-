@@ -23,6 +23,7 @@ const Knowledge = lazy(() => import('./pages/Knowledge'));
 const WidgetSetup = lazy(() => import('./pages/WidgetSetup'));
 const Team = lazy(() => import('./pages/Team'));
 const EmailPerformance = lazy(() => import('./pages/EmailPerformance'));
+const Agents = lazy(() => import('./pages/Agents'));
 const SavePost = lazy(() => import('./pages/SavePost'));
 const Proposal = lazy(() => import('./pages/Proposal'));
 // public pages (no login)
@@ -80,6 +81,7 @@ export default function App() {
           <Route path="email-performance" element={<EmailPerformance />} />
           <Route path="team" element={<AdminOnly><Team /></AdminOnly>} />
           <Route path="setup" element={<AdminOnly><GetStarted /></AdminOnly>} />
+          <Route path="agents" element={<Agents />} />
           <Route path="opportunities" element={<Opportunities />} />
           <Route path="sources" element={<AdminOnly><Sources /></AdminOnly>} />
           <Route path="find-clients" element={<FindClients />} />

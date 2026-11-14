@@ -2,6 +2,15 @@
 -- Run AFTER 001–004: Supabase → SQL Editor → paste → Run
 
 -- ───────────── Where the finder looks ─────────────
+-- Once organisations exist (022_organizations.sql) this file must not run again:
+-- it would put back rules written for a single company. Nothing is changed.
+do $$
+begin
+  if to_regclass('public.organizations') is not null then
+    raise exception 'This file is for installs before organisations. It was skipped, nothing changed. Run 022_organizations.sql (or later files) instead.';
+  end if;
+end $$;
+
 create table if not exists opportunity_sources (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -112,9 +121,11 @@ alter table do_not_contact      enable row level security;
 alter table calls               enable row level security;
 alter table alerts              enable row level security;
 
+-- (skipped once organisations exist: 022_organizations.sql owns the security rules from then on)
 do $$
 declare t text;
 begin
+  if to_regclass('public.organizations') is not null then return; end if;
   foreach t in array array['opportunity_sources','opportunities','email_log','do_not_contact','calls','alerts'] loop
     execute format('drop policy if exists "team access" on %I', t);
     execute format('create policy "team access" on %I for all to authenticated using (true) with check (true)', t);

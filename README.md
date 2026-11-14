@@ -2,6 +2,8 @@
 
 **PlinkMind's sales & marketing app.** It finds people who need what PlinkMind sells, contacts them, talks with them through a chatbot, books calls and tracks every deal until it's won.
 
+**Latest update:** [`UPDATE-BATCH5.md`](UPDATE-BATCH5.md) — many customers in one app (organisations), the six AI agents with a real task queue, and website intelligence.
+
 **New here?** After installing (section 2), open **Get started** in the app: add your website, what you sell and your cities, and it starts finding real organisations with an email or phone number by itself. What changed in the latest update: [`UPDATE-BATCH4.md`](UPDATE-BATCH4.md) (team roles, lead sharing, bulk actions, email performance).
 
 Runs on **free plans** (Supabase + Vercel or Netlify). AI is optional: everything works without it.
@@ -30,6 +32,7 @@ The sidebar is grouped the way a sale moves: **find → talk → close**, plus t
 |---|---|---|
 | **Overview** | **Get started** | 5 steps that set everything to work, plus a live check that every automatic part is running |
 | | **Dashboard** | Chats, leads, demos, revenue won, open pipeline, hot leads at a glance |
+| | **AI Agents** | The six agents: real status, what they found, Start / Pause / Stop, activity log; connect your website |
 | | **Insights** | Funnel, where leads come from, A/B test winner, why deals were won or lost, weekly review |
 | | **Email performance** | Sent → opened → replied → call booked, by step, offering and kind of contact; best subject lines; advice |
 | **Prospecting** | **Opportunities** | Tenders and public posts that match your offerings, found every 3 hours and scored by match %. Email them, open the email in Gmail, or **download them as CSV** with email, phone and a Gmail link per contact |
@@ -79,7 +82,7 @@ About an hour in total. Each step links to the detail below.
 - [ ] **Supabase project**: create a free project at [supabase.com](https://supabase.com)
 - [ ] **Database**: run the SQL files in order ([section 3](#3-database-steps-in-order))
 - [ ] **Logins**: Supabase → Authentication → turn **off** "Allow new users to sign up", add yourself under **Users → Add user**, set **URL Configuration → Site URL** to your app address, then invite everyone else from the app's **Team** page
-- [ ] **Backend functions**: deploy `chat`, `finder`, `notify`, `autopilot` with **Verify JWT off** ([section 4](#4-backend-functions))
+- [ ] **Backend functions**: deploy `chat`, `finder`, `notify`, `autopilot`, `orchestrator` with **Verify JWT off** ([section 4](#4-backend-functions))
 - [ ] **App**: add your Supabase URL and key to `.env`, run it, and deploy it ([section 5](#5-run-locally--deploy))
 - [ ] **Content**: fill in Offerings, Bot knowledge and Events ([section 9](#9-before-going-live))
 - [ ] **Website**: paste the widget script on plinkmind.world (**Website widget** page)
@@ -89,7 +92,7 @@ About an hour in total. Each step links to the detail below.
 
 ## 3. Database steps, in order
 
-Supabase → **SQL Editor** → paste each file → **Run**. Always in this order. Every file is safe to run again (but see the note under the table about 020).
+Supabase → **SQL Editor** → paste each file → **Run**. Always in this order. Files 022 and later are safe to run again.
 
 | # | File | Adds |
 |---|---|---|
@@ -114,8 +117,11 @@ Supabase → **SQL Editor** → paste each file → **Run**. Always in this orde
 | 19 | `019_rate_limits.sql` | Per-IP limits on the public chatbot (stops spam leads) |
 | 20 | `020_team_roles.sql` | Admin / Rep roles, Team page, automatic lead sharing |
 | 21 | `021_email_performance.sql` | Email step tracking and the Email performance report |
+| 22 | `022_organizations.sql` | Organisations: every row belongs to one; existing data becomes the first organisation |
+| 23 | `023_agents.sql` | The six agents, their task queue, website / business profile / ideal customer tables |
+| 24 | `024_orchestrator_schedule.sql` ⚙️ | Runs the orchestrator every 2 minutes (replaces the 006 and 011 schedules) |
 
-After 019–021, run `supabase/checks/verify_batch4.sql`: every row should say `ok = true`. **Don't re-run 001–018 after 020** (they reset security rules); if you do, run 020 again.
+After 022–023, run `supabase/checks/verify_batch5.sql`: every row should say `ok = true`. Once 022 has run, files 001–021 refuse to run again (on purpose).
 
 ⚙️ **Schedule files:** run these *after* deploying the functions. First replace `YOUR-PROJECT-REF` (from your Supabase URL) and `YOUR-CRON-SECRET` (the same random text you save as the `CRON_SECRET` function secret) inside the file.
 
@@ -131,6 +137,9 @@ All four live in `supabase/functions/` and must have **Verify JWT turned off** (
 | `finder` | `index.ts`, `feeds.ts`, `match.ts`, `auto.ts`, `web.ts`, `api.ts`, `smart.ts`, `ai.ts`, `prospects.ts`, `security.ts` | Finds and scores opportunities and organisations (OpenStreetMap, Google Maps, Serper, Apollo), keeps only ones with a contact |
 | `notify` | `index.ts`, `security.ts` | Emails through Brevo, call reminders, daily and weekly reports |
 | `autopilot` | `index.ts`, `brain.ts`, `ai.ts`, `extras.ts`, `security.ts` | AI sales bot: emails, reads replies, books calls, sorts leads and Waste |
+| `orchestrator` | `index.ts`, `website.ts`, `ai.ts`, `security.ts`, `tenant.ts`, `tasks.ts` | Plans and hands out agent tasks per organisation, retries and recovers them; reads the customer's website |
+
+Since Batch 5 every function also needs `tenant.ts`, and `finder`, `notify`, `autopilot` need `tasks.ts` (see `UPDATE-BATCH5.md`).
 
 **With the Supabase CLI (fastest):**
 ```bash

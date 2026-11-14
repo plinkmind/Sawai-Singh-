@@ -3,6 +3,7 @@
  * Paste on any website, just before </body>:
  *   <script src="https://YOUR-APP.netlify.app/widget.js" defer></script>
  * Optional attributes: data-color="#6d28d9"  data-label="Chat with us"
+ * data-org="…" says which organisation the chat belongs to (copy the code from Website widget).
  * Open from your own buttons:  onclick="PlinkMindChat.open('I want to book a demo')"
  */
 (function () {
@@ -13,6 +14,7 @@
   var base = (script && script.getAttribute('data-app')) || (script ? new URL(script.src).origin : '');
   var color = (script && script.getAttribute('data-color')) || '#6d28d9';
   var label = (script && script.getAttribute('data-label')) || 'Chat with us';
+  var org = (script && script.getAttribute('data-org')) || '';
 
   var css =
     '#pm-chat-btn{position:fixed;right:20px;bottom:20px;z-index:2147483000;display:flex;align-items:center;gap:8px;' +
@@ -47,7 +49,7 @@
   function toggle(open, startText) {
     var isOpen = typeof open === 'boolean' ? open : !frame.classList.contains('open');
     if (isOpen && !loaded) {
-      frame.src = base + '/chat?embed=1&page=' + encodeURIComponent(location.href) +
+      frame.src = base + '/chat?embed=1' + (org ? '&org=' + encodeURIComponent(org) : '') + '&page=' + encodeURIComponent(location.href) +
         (startText ? '&start=' + encodeURIComponent(startText) : '');
       loaded = true;
       startText = null;
