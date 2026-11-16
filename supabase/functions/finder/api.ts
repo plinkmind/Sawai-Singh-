@@ -28,15 +28,27 @@ export function getPath(obj: any, path?: string): any {
   return undefined;
 }
 
-// {from_ist} / {to_ist} in an address = the last 2 days, India time, as DD-Mon-YYYYHH:MM:SS (IndiaMART format)
+// Date tokens in an API address (and POST body), for platforms that only answer for a date range:
+//   {from_ist} / {to_ist}   last 2 days, India time, DD-Mon-YYYYHH:MM:SS   (IndiaMART)
+//   {from_ymd} / {to_ymd}   yesterday / today, India time, YYYY-MM-DD      (TradeIndia)
+//   {from_us}  / {to_us}    30 days ago / today, MM/DD/YYYY                (SAM.gov)
+//   {since_iso}             7 days ago, YYYY-MM-DDTHH:MM:SS (UTC)          (UK Find a Tender)
 export function fillTimeWindow(url: string, now = Date.now()): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  const ist = (ts: number) => new Date(ts + 330 * 60000);
   const fmt = (ts: number) => {
-    const d = new Date(ts + 330 * 60000);
+    const d = ist(ts);
     const mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()];
-    const p = (n: number) => String(n).padStart(2, "0");
     return `${p(d.getUTCDate())}-${mon}-${d.getUTCFullYear()}${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
   };
-  return url.replace(/\{from_ist\}/g, encodeURIComponent(fmt(now - 2 * 86400000))).replace(/\{to_ist\}/g, encodeURIComponent(fmt(now)));
+  const ymd = (ts: number) => ist(ts).toISOString().slice(0, 10);
+  const us = (ts: number) => { const d = new Date(ts); return `${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())}/${d.getUTCFullYear()}`; };
+  const DAY = 86400000;
+  return url
+    .replace(/\{from_ist\}/g, encodeURIComponent(fmt(now - 2 * DAY))).replace(/\{to_ist\}/g, encodeURIComponent(fmt(now)))
+    .replace(/\{from_ymd\}/g, ymd(now - DAY)).replace(/\{to_ymd\}/g, ymd(now))
+    .replace(/\{from_us\}/g, encodeURIComponent(us(now - 30 * DAY))).replace(/\{to_us\}/g, encodeURIComponent(us(now)))
+    .replace(/\{since_iso\}/g, encodeURIComponent(new Date(now - 7 * DAY).toISOString().slice(0, 19)));
 }
 
 // the biggest list of objects anywhere in the response = the results
@@ -103,7 +115,7 @@ function toIso(v: any): string | null {
 }
 
 const fillTemplate = (tpl: string, item: any) =>
-  tpl.replace(/\{([\w.]+)\}/g, (_, p) => encodeURIComponent(String(getPath(item, p) ?? "")).replace(/%2F/gi, "/"));
+  tpl.replace(/\{([\w.-]+)\}/g, (_, p) => encodeURIComponent(String(getPath(item, p) ?? "")).replace(/%2F/gi, "/"));
 
 // blocks requests to the server's own network (only public https APIs are allowed)
 function assertPublicHttps(u: URL) {

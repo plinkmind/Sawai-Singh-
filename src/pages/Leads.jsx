@@ -65,7 +65,7 @@ export default function Leads() {
   const [convByLead, setConvByLead] = useState({});
   const [opts, setOpts] = useState({ offering_id: [], event_id: [] });
   const [editing, setEditing] = useState(null);
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get('q') ?? ''); // from the search box in the top bar
   const [offering, setOffering] = useState('');
   const [error, setError] = useState('');
   const [me, setMe] = useState('');
@@ -200,7 +200,7 @@ export default function Leads() {
     <div className="page wide">
       <div className="page-head">
         <div>
-          <h1>Leads pipeline</h1>
+          <h1>Leads</h1>
           <p className="muted">Leads captured by the chatbot appear here automatically. Move them forward as deals progress.</p>
         </div>
         <div className="row">
@@ -303,7 +303,7 @@ export default function Leads() {
                   <div className="kcard-foot">
                     {l.phone && <a href={`tel:${l.phone}`} onClick={(e) => e.stopPropagation()} title={l.phone}><Phone size={14} /></a>}
                     {l.email && <a href={`mailto:${l.email}`} onClick={(e) => e.stopPropagation()} title={l.email}><Mail size={14} /></a>}
-                    {convByLead[l.id] && <Link to={`/inbox?c=${convByLead[l.id]}`} onClick={(e) => e.stopPropagation()} title="Open chat"><MessagesSquare size={14} /></Link>}
+                    {convByLead[l.id] && <Link to={`/conversations?c=${convByLead[l.id]}`} onClick={(e) => e.stopPropagation()} title="Open chat"><MessagesSquare size={14} /></Link>}
                     <span className="muted small" style={{ marginLeft: 'auto' }}>{timeAgo(l.updated_at)}</span>
                     {l.assigned_to
                       ? <span className="avatar sm" style={{ background: avatarColor(l.assigned_to.toLowerCase()) }} title={`Assigned to ${memberName(l.assigned_to)}`}>{initials(memberName(l.assigned_to))}</span>

@@ -37,12 +37,12 @@ test('existing data moves into the first organisation, nothing is lost', async (
   assert.equal((await one(db, 'select agents_state from organizations where is_default')).agents_state, 'running');
 });
 
-test('a new sign-up gets its own organisation, settings and six agents; and starts stopped', async () => {
+test('a new sign-up gets its own organisation, settings and eight agents; and starts stopped', async () => {
   const o = await one(db, 'select name, agents_state from organizations where id = $1', [org2]);
   assert.deepEqual(o, { name: 'Acme Drones', agents_state: 'stopped' });
   assert.equal((await one(db, 'select role from team_members where user_id = $1', [acme])).role, 'admin');
   assert.equal((await one(db, 'select company_name from bot_settings where org_id = $1', [org2])).company_name, 'Acme Drones');
-  assert.equal((await one(db, 'select count(*)::int n from agents where org_id = $1', [org2])).n, 6);
+  assert.equal((await one(db, 'select count(*)::int n from agents where org_id = $1', [org2])).n, 8);
 });
 
 test('one organisation cannot read, change or write into another', async () => {
@@ -96,15 +96,15 @@ test('an invitation only counts for a few minutes', async () => {
 });
 
 test('queue: planned only for running organisations, each task claimed once, one per agent', async () => {
-  assert.equal((await one(db, 'select plan_agent_tasks() n')).n, 6);
+  assert.equal((await one(db, 'select plan_agent_tasks() n')).n, 8);
   assert.equal((await one(db, 'select plan_agent_tasks() n')).n, 0);
   assert.equal((await one(db, 'select count(*)::int n from agent_tasks where org_id = $1', [org2])).n, 0);
   const a = await rows(db, `select id, agent, kind from claim_agent_tasks(10, 'w1')`);
   const b = await rows(db, `select id from claim_agent_tasks(10, 'w2')`);
-  assert.equal(a.length, 6);
+  assert.equal(a.length, 8);
   assert.equal(b.length, 0);
-  assert.equal(new Set(a.map((t) => t.agent)).size, 6);
-  assert.equal((await one(db, `select count(*)::int n from agents where org_id = $1 and status = 'working'`, [org1])).n, 6);
+  assert.equal(new Set(a.map((t) => t.agent)).size, 8);
+  assert.equal((await one(db, `select count(*)::int n from agents where org_id = $1 and status = 'working'`, [org1])).n, 8);
 });
 
 test('queue: success, waiting, retry with back-off, final failure, recovery', async () => {
@@ -156,10 +156,27 @@ test('start, pause, stop: admins only, and they really gate the queue', async ()
   assert.deepEqual((await rows(db, `select kind from claim_agent_tasks(10, 'w', $1)`, [org2])).map((x) => x.kind), ['analyze_website']);
 
   await asUser(db, acme, (q) => q.query(`select set_agents_state('running')`));
-  assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'queued'`, [org2])).n, 5);
+  assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'queued'`, [org2])).n, 7);
   await asUser(db, acme, (q) => q.query(`select set_agents_state('paused')`));
   assert.equal((await rows(db, `select id from claim_agent_tasks(10, 'w', $1)`, [org2])).length, 0, 'paused organisation got work');
   await asUser(db, acme, (q) => q.query(`select set_agents_state('stopped')`));
   assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'queued'`, [org2])).n, 0);
-  assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'cancelled'`, [org2])).n, 5);
+  assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'cancelled'`, [org2])).n, 7);
+});
+
+test('025: old opportunities get a contact status, web searches are allowed, agents run hourly', async () => {
+  const st = await rows(db, `select title, contact_status from opportunities where title = 'Old opportunity'`);
+  assert.equal(st[0].contact_status, 'pending'); // saved without a contact → to be looked up
+  await db.query(`insert into opportunity_sources (org_id, name, kind, query) values ($1, 'Web', 'websearch', 'vr lab tender')`, [org1]);
+  await assert.rejects(db.query(`update bot_settings set target_market = 'mars' where org_id = $1`, [org1]), /target_market/);
+  await db.query(`update bot_settings set target_market = 'worldwide' where org_id = $1`, [org1]);
+  assert.equal((await one(db, `select agent_default_minutes('opportunity_finder') as m`)).m, 60);
+});
+
+test('026: manager and assistant tasks queue for their agents; reports are private to the organisation', async () => {
+  assert.equal((await one(db, `select agent_for_task('manage') a`)).a, 'sales_manager');
+  assert.equal((await one(db, `select agent_for_task('daily_brief') a`)).a, 'assistant');
+  await db.query(`insert into agent_reports (org_id, agent, title) values ($1, 'sales_manager', 'Org 1 list')`, [org1]);
+  await asUser(db, acme, async (q) => { assert.equal((await q.query(`select count(*)::int n from agent_reports`)).rows[0].n, 0); });
+  await assert.rejects(db.query(`update bot_settings set brief_time = '25:00' where org_id = $1`, [org1]), /brief_time/);
 });

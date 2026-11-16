@@ -2,23 +2,33 @@
 // Finds public needs and tenders that match your offerings and puts them on the Opportunities page.
 // Strong matches become leads in the pipeline automatically.
 //
+// How it works (two separate steps):
+//   1. DISCOVERY  — every source is searched for people asking to buy what you sell. Every relevant
+//                   match is saved, with or without contact details.
+//   2. ENRICHMENT — opportunities saved without a contact are looked at again, a few per run, to find
+//                   the buyer's official email or phone (enrich.ts).
+//
 // Sources:
-//   • automatic — built from your Offerings: Bing News + Freelancer.com searches (auto.ts)
+//   • automatic — buying-intent searches built from your Offerings and target market: Bing News,
+//     Freelancer.com and, with the optional Serper key, the open web (auto.ts, intent.ts). No city needed.
 //   • connected platforms — public listing pages watched for new items: iDEX challenges, tender portals… (web.ts)
 //   • your own — Google Alerts / any RSS feed
 //   • APIs — any platform's JSON API with your API key (api.ts); keys are stored server-side only
 //   • organisations — Find clients searches: OpenStreetMap (free), Google Maps, Serper, Apollo (prospects.ts)
 //
-// Contact rule: when "Only keep opportunities with a contact" is on (bot_settings.require_contact, default on),
-// nothing is saved unless it has an email or a phone number. Checked before the AI check, so no AI quota is wasted.
+// Contact rule (bot_settings.require_contact): applies to ORGANISATION lists only (Find clients, imports).
+// An organisation without an email or phone is not worth keeping. A tender or a request to buy always is:
+// those are saved first and their contact is looked up afterwards.
 //
 // Deploy: supabase functions deploy finder --no-verify-jwt
-//         (files: index.ts, feeds.ts, match.ts, auto.ts, web.ts, api.ts, smart.ts, ai.ts, prospects.ts)
+//         (files: index.ts, feeds.ts, match.ts, auto.ts, intent.ts, enrich.ts, web.ts, api.ts, smart.ts, ai.ts, prospects.ts,
+//          security.ts, tenant.ts, tasks.ts)
 // Secret: CRON_SECRET (same text used in 006_schedule.sql)
 //
 // Actions (POST JSON):
 //   { action: "run" }                              → sync automatic sources, check all active sources (cron or team member)
 //   { action: "sync" }                             → rebuild automatic sources from Offerings (team member)
+//   { action: "enrich", opportunity_id? }          → look for contacts now: one opportunity, or the next few waiting (team member)
 //   { action: "test", kind, url?, query?, follow? } → preview what a source would find (team member)
 //   { action: "import_site", url }                  → read your website and suggest offerings (team member)
 //   { action: "save_secret", source_id, secret }    → store / remove an API key for an API source (team member)
@@ -28,8 +38,10 @@ import { ADMIN_ONLY, isCronRequest, teamUser, withCors } from "./security.ts";
 import { isUuid, orgScratch, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { runAgentTask, taskBeat, type TaskHandler } from "./tasks.ts";
 import { fetchFeed, fetchFreelancer, type FoundItem } from "./feeds.ts";
-import { extractContacts, scoreItem } from "./match.ts";
+import { extractContacts, hasBuyingIntent, scoreItem } from "./match.ts";
 import { wantedSources } from "./auto.ts";
+import { googleCountry, intentOf, type Market, marketLabel, marketOf, serperSearch } from "./intent.ts";
+import { enrichOne, enrichPending } from "./enrich.ts";
 import { extractListing, fetchHtml, importSite, pageText, probeUrl } from "./web.ts";
 import { fetchApi, type ApiConfig } from "./api.ts";
 import { parseFeed } from "./feeds.ts";
@@ -52,7 +64,10 @@ const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const MAX_AGE_DAYS = 30;
 const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
 const PDFS_PER_RUN = 8;       // tender documents read per run
-const AI_CHECKS_PER_RUN = 15; // new matches double-checked by the AI per run
+const AI_CHECKS_PER_RUN = 30; // AI calls per run: matching new items, and naming the buyer during enrichment
+const SOURCES_PER_RUN = 36;   // sources read per run, the ones waiting longest first
+const RUN_BUDGET_MS = 95000;  // no new batch of sources is started after this (Supabase's time limit)
+const HOUR = 3600000;
 // per organisation and run (never shared between two organisations running at the same time)
 const budget = () => orgScratch("finder-budget", () => ({ pdf: PDFS_PER_RUN, ai: AI_CHECKS_PER_RUN }));
 const PDF_UA = "Mozilla/5.0 (compatible; PlinkMindBot/1.0; +https://plinkmind.world)";
@@ -79,7 +94,8 @@ const dedupeKey = (src: any, i: FoundItem) => (src.kind === "webpage" ? `${host(
 function apiQueries(src: any, offerings: any[]): string[] {
   const own = String(src.query ?? "").split(",").map((q) => q.trim()).filter(Boolean);
   if (own.length) return own.slice(0, 5);
-  if (!String(src.url ?? "").includes("{query}")) return [""];
+  // the search words can go in the address or, for POST APIs, in the body
+  if (!`${src.url ?? ""} ${src.api?.body ?? ""}`.includes("{query}")) return [""];
   const fromOfferings = offerings.map((o) => String(o.keywords ?? "").split(",")[0]?.trim() || String(o.category ?? o.name ?? "").trim());
   return [...new Set(fromOfferings.filter(Boolean))].slice(0, 5);
 }
@@ -103,8 +119,14 @@ async function readApi(src: any, offerings: any[], secretOverride?: string | nul
 }
 
 // deno-lint-ignore no-explicit-any
-async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean; offerings?: any[] } = {}): Promise<FoundItem[]> {
+async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean; offerings?: any[]; market?: Market; serperKey?: string | null } = {}): Promise<FoundItem[]> {
   if (src.kind === "api") return (await readApi(src, opts.offerings ?? [])).items;
+  if (src.kind === "websearch") {
+    if (!src.query?.trim()) throw new Error("This web search has no search words");
+    const key = opts.serperKey ?? (await db.from("app_secrets").select("secret").eq("name", "serper_key").maybeSingle()).data?.secret ?? null;
+    if (!key) throw new Error("Web search needs the Serper key (Automation → Sources → Automatic searches). News and tender searches work without it.");
+    return await serperSearch(key, src.query.trim(), opts.market ? googleCountry(opts.market) : null);
+  }
   if (src.kind === "freelancer") {
     if (!src.query?.trim()) throw new Error("Add search words for this Freelancer source");
     return await fetchFreelancer(src.query.trim());
@@ -149,9 +171,10 @@ async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean
   return items;
 }
 
-// deno-lint-ignore no-explicit-any
+// Every recent item with its keyword score, best offering and any contact written in it. Nothing is dropped here.
 // trust = every item is a real enquiry (e.g. IndiaMART): always kept, at least 90%
-function score(items: FoundItem[], offerings: any[], hint: string | null, minScore: number, trust = false) {
+// deno-lint-ignore no-explicit-any
+function scoreAll(items: FoundItem[], offerings: any[], hint: string | null, trust = false) {
   const cutoff = Date.now() - MAX_AGE_DAYS * 86400000;
   return items
     .filter((i) => !i.published_at || new Date(i.published_at).getTime() >= cutoff)
@@ -163,9 +186,27 @@ function score(items: FoundItem[], offerings: any[], hint: string | null, minSco
       }
       const c = extractContacts(`${i.title} ${i.summary}`);
       return { ...i, ...m, contact_email: i.contact_email ?? c.email, contact_phone: i.contact_phone ?? c.phone };
-    })
+    });
+}
+
+// the keyword matches: an offering was recognised and the score is high enough
+// deno-lint-ignore no-explicit-any
+function score(items: FoundItem[], offerings: any[], hint: string | null, minScore: number, trust = false) {
+  return scoreAll(items, offerings, hint, trust)
     .filter((i) => i.offering_id && i.score >= minScore)
     .sort((a, b) => b.score - a.score);
+}
+
+// tenders and RFPs before general requests, then by score: the AI budget and the save limit go to these first
+const INTENT_RANK: Record<string, number> = { tender: 3, rfp: 3, request: 2 };
+const intentRank = (i: { title: string; summary?: string }) => INTENT_RANK[intentOf(`${i.title} ${i.summary ?? ""}`) ?? ""] ?? 0;
+
+// does this install have the columns of 025_discovery.sql? (checked once per run, so an
+// app updated before its database still saves what it finds)
+async function hasDiscoveryColumns(): Promise<boolean> {
+  const box = orgScratch<{ v: boolean | null }>("finder-025", () => ({ v: null }));
+  if (box.v === null) box.v = !(await db.from("opportunities").select("contact_status, intent").limit(1)).error;
+  return box.v;
 }
 
 // ───────────── Client Finder: verified organisations (Google Maps → own website → Hunter.io) ─────────────
@@ -326,7 +367,7 @@ async function runProspectSearch(search: any) {
   }
   await hunter.save();
 
-  // the contact rule: organisations without a working email or a phone number are not saved
+  // the contact rule (organisation lists only): an organisation with no working email or phone is not saved
   const requireContact = settings?.require_contact !== false;
   const kept = requireContact ? results.filter(hasUsableContact) : results;
   const noContact = results.length - kept.length;
@@ -447,17 +488,42 @@ async function runSearchAndRecord(search: any) {
     return r;
   } catch (e) {
     const msg = (e as Error).message;
-    if (search.id) await db.from("prospect_searches").update({ last_run_at: new Date(Date.now()).toISOString(), last_error: msg.slice(0, 300) }).eq("id", search.id);
+    // A failed search must not wait its full interval (7 days) for the next try.
+    // It is dated so that it is due again in about an hour; searches that have never
+    // run still go first, so one failing search can't hold up the others.
+    const everyMs = (Number(search.every_days) || 7) * 86400000;
+    const retryAt = new Date(Date.now() - everyMs + 2 * 3600000).toISOString();
+    if (search.id) await db.from("prospect_searches").update({ last_run_at: retryAt, last_error: msg.slice(0, 300) }).eq("id", search.id);
     return { error: msg };
   }
 }
 
-// one due search per finder run (keeps the run short and Google/Hunter usage low)
+// Due organisation searches for this run: the ones waiting longest first, as many as fit in
+// about a minute (up to 3). A search that fails doesn't stop the others.
 async function dueProspectSearch() {
   const { data } = await db.from("prospect_searches").select("*").eq("active", true).order("last_run_at", { ascending: true, nullsFirst: true }).limit(20);
-  const due = (data ?? []).find((x) => !x.last_run_at || Date.now() - new Date(x.last_run_at).getTime() >= (Number(x.every_days) || 7) * 86400000 - 3600000);
-  if (!due) return null;
-  return { search: due.query || due.titles, ...(await runSearchAndRecord(due)) };
+  const due = (data ?? []).filter((x) => !x.last_run_at || Date.now() - new Date(x.last_run_at).getTime() >= (Number(x.every_days) || 7) * 86400000 - 3600000);
+  if (!due.length) return null;
+  const started = Date.now();
+  const total = { searches: 0, found: 0, saved: 0, verified: 0, no_contact: 0 };
+  const names: string[] = [];
+  let lastError: string | null = null;
+  for (const s of due.slice(0, 5)) {
+    if (total.searches >= 3 || Date.now() - started > 60000) break;
+    const name = `${s.query || s.titles}${s.city ? ` in ${s.city}` : ""}`;
+    await taskBeat(name);
+    // deno-lint-ignore no-explicit-any
+    const r = await runSearchAndRecord(s) as any;
+    if (r.error) { lastError = `${name}: ${r.error}`; continue; }
+    total.searches++;
+    names.push(name);
+    total.found += r.found ?? 0;
+    total.saved += r.saved ?? 0;
+    total.verified += r.verified ?? 0;
+    total.no_contact += r.no_contact ?? 0;
+  }
+  if (!total.searches) return { search: "", error: lastError ?? "no search could run" };
+  return { search: names.join("; "), ...total, problem: lastError };
 }
 
 // ───────────── "Save to PlinkMind": a post the team found while browsing ─────────────
@@ -485,16 +551,19 @@ async function savePost(body: any) {
     match_score: m.score, matched: m.matched ?? [], contact_email: m.contact_email, contact_phone: m.contact_phone,
     deadline: extractDeadline(full), budget: extractBudget(full),
   };
+  if (await hasDiscoveryColumns()) Object.assign(row, { contact_status: m.contact_email || m.contact_phone ? "found" : "pending", intent: intentOf(full) });
   const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
   if (ai) {
     try {
-      const v = await aiCheck(ai, { title: item.title, summary: text }, offerings, settings?.company_name || "our company");
+      const v = await aiCheck(ai, { title: item.title, summary: text }, offerings, settings?.company_name || "our company", marketLabel(marketOf(settings)));
       if (v) {
         Object.assign(row, { ai_fit: v.fit, ai_reason: v.reason, ai_checked: true });
         row.deadline = row.deadline ?? v.deadline;
         row.budget = row.budget ?? v.budget;
         if (v.fit === "yes") row.match_score = Math.max(Number(row.match_score), 70);
         if (v.fit === "maybe") row.match_score = Math.max(Number(row.match_score), 50);
+        if (!body.offering_id && v.offering_id && v.fit !== "no") row.offering_id = v.offering_id;
+        if (v.buyer) row.org_name = v.buyer;
       }
     } catch { /* AI not reachable: keyword score only */ }
   }
@@ -561,9 +630,10 @@ const cleanTitle = (html: string) =>
 
 // ───────────── automatic sources ─────────────
 // deno-lint-ignore no-explicit-any
-async function syncAutoSources(offerings: any[], enabled: boolean) {
+async function syncAutoSources(offerings: any[], enabled: boolean, market: Market, web: boolean) {
   const { data: existing } = await db.from("opportunity_sources").select("id, auto_key").eq("auto", true);
-  const wanted = enabled ? wantedSources(offerings) : [];
+  // open-web searches need the kind added by 025_discovery.sql
+  const wanted = enabled ? wantedSources(offerings, market, { web: web && await hasDiscoveryColumns() }) : [];
   const wantedKeys = new Set(wanted.map((w) => w.auto_key));
   const have = new Set((existing ?? []).map((e) => e.auto_key));
 
@@ -579,10 +649,11 @@ async function syncAutoSources(offerings: any[], enabled: boolean) {
 
 async function loadBasics() {
   const [{ data: offerings }, { data: s }] = await Promise.all([
-    db.from("offerings").select("id, name, category, keywords, description, use_cases").eq("active", true),
+    db.from("offerings").select("id, name, category, keywords, description, use_cases, target_customers").eq("active", true),
     db.from("bot_settings").select("*").eq("id", 1).maybeSingle(),
   ]);
   return {
+    market: marketOf(s ?? {}),
     offerings: offerings ?? [],
     minScore: s?.finder_min_score ?? 35,
     autoOn: s?.auto_sources ?? true,
@@ -598,7 +669,8 @@ async function loadBasics() {
 async function autoLeads(rows: any[], offerings: any[], threshold: number) {
   if (!threshold || threshold <= 0) return 0;
   let made = 0;
-  for (const r of rows.filter((x) => x.match_score >= threshold && !x.lead_id)) {
+  // a lead needs someone to talk to: matches still waiting for a contact stay in Opportunities
+  for (const r of rows.filter((x) => x.match_score >= threshold && !x.lead_id && (x.contact_email || x.contact_phone))) {
     const off = offerings.find((o) => o.id === r.offering_id);
     const { data: lead, error } = await db.from("leads").insert({
       name: r.title.slice(0, 80),
@@ -620,118 +692,189 @@ async function autoLeads(rows: any[], offerings: any[], threshold: number) {
   return made;
 }
 
+// How long a source rests between two checks. Automatic searches that keep finding nothing
+// are checked less and less often (1 h → 6 h), so the run's time goes to the ones that deliver.
+// deno-lint-ignore no-explicit-any
+function restHours(x: any): number {
+  if (x.kind === "api") return Number(x.api?.every_hours) || 0;
+  const quiet = Math.min(5, Number(x.empty_runs) || 0);
+  if (x.kind === "websearch") return 12 + quiet * 4; // each web search costs one Serper credit
+  // your own and catalogue sources are read every run, unless they keep failing: then they rest like the others
+  return x.auto ? 1 + quiet : x.last_error ? quiet : 0;
+}
+// tender portals, APIs and web searches carry the clearest buying signals: they go first
+const KIND_RANK: Record<string, number> = { api: 0, webpage: 0, websearch: 1, rss: 2, freelancer: 3 };
+
+// asks the AI about one item, inside this run's AI budget; null when there is no model or no budget left
+// deno-lint-ignore no-explicit-any
+function aiAsker(ai: any, offerings: any[], settings: any, market: Market) {
+  if (!ai) return null;
+  return async (item: { title: string; summary: string }) => {
+    if (budget().ai <= 0) return null;
+    budget().ai--;
+    try {
+      return await aiCheck(ai, item, offerings, settings?.company_name || "our company", marketLabel(market));
+    } catch (err) {
+      console.error("AI check failed", (err as Error).message);
+      budget().ai = 0; // AI not reachable: skip the rest of this run
+      return null;
+    }
+  };
+}
+
+// The second step: find the buyer's contact for opportunities saved without one.
+// deno-lint-ignore no-explicit-any
+async function enrichStep(ask: ReturnType<typeof aiAsker>, limit: number) {
+  const { data: hk } = await db.from("app_secrets").select("secret").eq("name", "hunter_key").maybeSingle();
+  return await enrichPending({
+    db, hunterKey: hk?.secret ?? null, beat: taskBeat,
+    ask: ask ? async (item) => { const v = await ask(item); return v ? { buyer: v.buyer, email: v.email } : null; } : undefined,
+  }, { limit });
+}
+
 // part: "sources" = scan the sources for opportunities (Opportunity Finder agent),
-//       "prospects" = one due organisation search (Web Scout agent), "all" = both (Run now / old schedule)
+//       "prospects" = due organisation searches (Web Scout agent), "all" = both (Run now / old schedule)
+// Every part ends with the enrichment step.
 async function run(part: "all" | "sources" | "prospects" = "all") {
-  const { offerings, minScore, autoOn, autoLeadScore, requireContact, settings } = await loadBasics();
+  const started = Date.now();
+  const { offerings, minScore, autoOn, autoLeadScore, requireContact, settings, market } = await loadBasics();
   const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
+  const ask = aiAsker(ai, offerings, settings, market);
+  const modern = await hasDiscoveryColumns();
+  const { data: sk } = await db.from("app_secrets").select("secret").eq("name", "serper_key").maybeSingle();
+  const serperKey = sk?.secret ?? null;
   let aiDismissed = 0;
-  const sync = await syncAutoSources(offerings, autoOn).catch((e) => ({ error: String(e?.message ?? e) }));
+  let aiRescued = 0;
+  const sync = await syncAutoSources(offerings, autoOn, market, !!serperKey).catch((e) => ({ error: String(e?.message ?? e) }));
   const { data: allSources } = await db.from("opportunity_sources").select("*").eq("active", true);
-  // API sources can be checked less often, to stay inside the API plan's limits
-  const sources = (allSources ?? []).filter((x) => {
-    // Freelancer.com never shows the client's email or phone: pointless when a contact is required
-    if (requireContact && x.kind === "freelancer") return false;
-    const every = Number(x.kind === "api" ? x.api?.every_hours : 0) || 0;
-    return !every || !x.last_fetched_at || Date.now() - new Date(x.last_fetched_at).getTime() >= every * 3600000 - 10 * 60000;
-  });
+  // only the sources that are due, the ones waiting longest first
+  const age = (x: { last_fetched_at?: string | null }) => (x.last_fetched_at ? Date.now() - new Date(x.last_fetched_at).getTime() : Infinity);
+  const dueSources = (allSources ?? [])
+    .filter((x) => age(x) >= restHours(x) * HOUR - 10 * 60000)
+    .sort((a, b) => (age(b) === age(a) ? 0 : age(b) > age(a) ? 1 : -1) || (KIND_RANK[a.kind] ?? 9) - (KIND_RANK[b.kind] ?? 9));
+  const sources = dueSources.slice(0, SOURCES_PER_RUN);
   let added = 0;
   let leadsMade = 0;
-  let noContact = 0;
+  let waitingContact = 0;
   const report: { source: string; found: number; saved: number; no_contact?: number; error?: string }[] = [];
 
   // check up to 6 sources at the same time
-  const list = part === "prospects" ? [] : (sources ?? []);
-  for (let b = 0; b < list.length; b += 6) {
+  const list = part === "prospects" ? [] : sources;
+  for (let b = 0; b < list.length && Date.now() - started < RUN_BUDGET_MS; b += 6) {
     await taskBeat(list.slice(b, b + 6).map((x) => x.name).slice(0, 3).join(", "));
     await Promise.all(list.slice(b, b + 6).map(async (src) => {
       try {
-        const raw = await fetchSource(src, { offerings });
-        const scored = score(raw, offerings, src.offering_id, minScore, !!src.api?.trust_all);
-        // the contact rule: keep only matches with an email or a phone number
-        const items = requireContact ? scored.filter((i) => hasUsableContact({ email: i.contact_email, phone: i.contact_phone })) : scored;
-        const skipped = scored.length - items.length;
-        noContact += skipped;
+        const raw = await fetchSource(src, { offerings, market, serperKey });
+        const trust = !!src.api?.trust_all;
+        const all = scoreAll(raw, offerings, src.offering_id, trust);
+        const matched = all.filter((i) => i.offering_id && i.score >= minScore);
+        // Described in other words than the keywords: someone is clearly asking to buy, but the
+        // keyword score is too low. These are not thrown away: the AI model reads them (below).
+        const unsure = ask
+          ? all.filter((i) => !(i.offering_id && i.score >= minScore) && (i.score > 0 || src.offering_id) && hasBuyingIntent(i.title, i.summary))
+          : [];
+        const candidates = [...matched, ...unsure]
+          .sort((x, y) => intentRank(y) - intentRank(x) || y.score - x.score)
+          .slice(0, 40);
         let saved = 0;
-        if (items.length) {
-          // only items not saved before get the extra work (deadline, budget, AI check)
-          const keys = items.slice(0, 40).map((i) => dedupeKey(src, i).slice(0, 1000));
-          const { data: known } = await db.from("opportunities").select("dedupe_key").in("dedupe_key", keys);
+        let pending = 0;
+        if (candidates.length) {
+          // only items not saved before get the extra work (deadline, budget, AI)
+          const keyOf = (i: FoundItem) => dedupeKey(src, i).slice(0, 1000);
+          const { data: known } = await db.from("opportunities").select("dedupe_key").in("dedupe_key", candidates.map(keyOf));
           const knownSet = new Set((known ?? []).map((k) => k.dedupe_key));
-          const extra = new Map<string, Record<string, unknown>>();
-          for (const i of items.slice(0, 40)) {
-            const key = dedupeKey(src, i).slice(0, 1000);
+          const rows: Record<string, unknown>[] = [];
+          for (const i of candidates) {
+            const key = keyOf(i);
             if (knownSet.has(key)) continue;
+            knownSet.add(key);
             const text = `${i.title} ${i.summary ?? ""}`;
-            const e: Record<string, unknown> = {
-              deadline: i.deadline ?? extractDeadline(text),
+            const strong = !!i.offering_id && i.score >= minScore;
+            const row: Record<string, unknown> = {
+              source_id: src.id,
+              source_name: src.name,
+              url: i.url.slice(0, 1000),
+              dedupe_key: key,
+              title: i.title.slice(0, 300),
+              summary: i.summary?.slice(0, 1500) || null,
+              published_at: i.published_at,
+              offering_id: i.offering_id ?? src.offering_id ?? null,
+              match_score: i.score,
+              matched: i.matched,
+              contact_email: i.contact_email,
+              contact_phone: i.contact_phone,
               budget: i.budget ?? extractBudget(text),
+              // every row needs the same fields, or the database fills missing ones with empty values
+              status: "new",
+              deadline: i.deadline ?? extractDeadline(text),
               doc_read: !!i.doc_read,
+              ai_fit: null,
+              ai_reason: null,
+              ai_checked: false,
+              org_name: null,
             };
-            if (ai && budget().ai > 0 && i.score >= minScore && !src.api?.trust_all) {
-              budget().ai--;
-              try {
-                const v = await aiCheck(ai, { title: i.title, summary: i.summary ?? "" }, offerings, settings?.company_name || "our company");
-                if (v) {
-                  e.ai_fit = v.fit;
-                  e.ai_reason = v.reason;
-                  e.ai_checked = true;
-                  e.deadline = e.deadline ?? v.deadline;
-                  e.budget = e.budget ?? v.budget;
-                  if (!i.contact_email && v.email && text.toLowerCase().includes(v.email)) e.contact_email = v.email;
-                  if (v.fit === "no") { e.status = "dismissed"; aiDismissed++; }
-                  if (v.fit === "maybe") e.match_score = Math.min(i.score, 60);
-                  if (v.fit === "yes") e.match_score = Math.min(100, i.score + 10);
-                }
-              } catch (err) {
-                console.error("AI check failed", (err as Error).message);
-                budget().ai = 0; // AI not reachable: skip the rest of this run
+            const v = ask && !trust ? await ask({ title: i.title, summary: i.summary ?? "" }) : null;
+            if (v) {
+              row.ai_fit = v.fit;
+              row.ai_reason = v.reason;
+              row.ai_checked = true;
+              row.deadline = row.deadline ?? v.deadline;
+              row.budget = row.budget ?? v.budget;
+              row.org_name = v.buyer;
+              if (!i.contact_email && v.email && text.toLowerCase().includes(v.email)) row.contact_email = v.email;
+              if (v.fit !== "no" && v.offering_id && (!strong || !row.offering_id)) row.offering_id = v.offering_id;
+              if (strong) {
+                if (v.fit === "no") { row.status = "dismissed"; aiDismissed++; }
+                if (v.fit === "maybe") row.match_score = Math.min(i.score, 60);
+                if (v.fit === "yes") row.match_score = Math.min(100, i.score + 10);
+              } else if (v.fit === "yes") {
+                row.match_score = 70;
+                aiRescued++;
+              } else if (v.fit === "maybe") {
+                row.match_score = 50;
+                aiRescued++;
               }
             }
-            extra.set(key, e);
+            // an unsure item is only kept when the AI said it fits
+            if (!strong && (!v || v.fit === "no")) continue;
+            if (!row.offering_id) continue;
+            const hasContact = hasUsableContact({ email: row.contact_email as string | null, phone: row.contact_phone as string | null });
+            if (modern) {
+              row.contact_status = hasContact ? "found" : "pending";
+              row.intent = intentOf(text);
+            }
+            if (!hasContact && row.status === "new") pending++;
+            rows.push(row);
           }
-          const rows = items.slice(0, 40).map((i) => ({
-            source_id: src.id,
-            source_name: src.name,
-            url: i.url.slice(0, 1000),
-            dedupe_key: dedupeKey(src, i).slice(0, 1000),
-            title: i.title.slice(0, 300),
-            summary: i.summary?.slice(0, 1500) || null,
-            published_at: i.published_at,
-            offering_id: i.offering_id,
-            match_score: i.score,
-            matched: i.matched,
-            contact_email: i.contact_email,
-            contact_phone: i.contact_phone,
-            budget: i.budget ?? null,
-            // every row needs the same fields, or the database fills missing ones with empty values
-            status: "new",
-            deadline: i.deadline ?? null,
-            doc_read: !!i.doc_read,
-            ai_fit: null,
-            ai_reason: null,
-            ai_checked: false,
-            ...(extra.get(dedupeKey(src, i).slice(0, 1000)) ?? {}),
-          }));
-          // the same item is never saved twice (even from two sources)
-          const { data, error } = await db.from("opportunities")
-            .upsert(rows, { onConflict: "dedupe_key", ignoreDuplicates: true })
-            .select("id, title, url, source_name, offering_id, match_score, contact_email, contact_phone, lead_id, status");
-          if (error) throw error;
-          const fresh = (data ?? []).filter((r) => r.status !== "dismissed");
-          saved = fresh.length;
-          leadsMade += await autoLeads(fresh, offerings, autoLeadScore);
+          if (rows.length) {
+            // the same item is never saved twice (even from two sources)
+            const { data, error } = await db.from("opportunities")
+              .upsert(rows, { onConflict: "dedupe_key", ignoreDuplicates: true })
+              .select("id, title, url, source_name, offering_id, match_score, contact_email, contact_phone, lead_id, status");
+            if (error) throw error;
+            const fresh = (data ?? []).filter((r) => r.status !== "dismissed");
+            saved = fresh.length;
+            leadsMade += await autoLeads(fresh, offerings, autoLeadScore);
+          }
         }
         // remember every item looked at on web pages, so their pages aren't read again next time
         if (src.kind === "webpage" && raw.length) {
           await db.from("seen_items").upsert(raw.map((i) => ({ key: `${src.id}|${dedupeKey(src, i)}`.slice(0, 1000) })), { onConflict: "key", ignoreDuplicates: true });
         }
         added += saved;
-        await db.from("opportunity_sources").update({ last_fetched_at: new Date().toISOString(), last_found: saved, last_error: null }).eq("id", src.id);
-        report.push({ source: src.name, found: scored.length, saved, ...(skipped ? { no_contact: skipped } : {}) });
+        waitingContact += pending;
+        await db.from("opportunity_sources").update({
+          last_fetched_at: new Date().toISOString(), last_found: saved, last_error: null,
+          ...(modern ? { empty_runs: saved ? 0 : Math.min(20, (Number(src.empty_runs) || 0) + 1) } : {}),
+        }).eq("id", src.id);
+        report.push({ source: src.name, found: candidates.length, saved, ...(pending ? { no_contact: pending } : {}) });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        await db.from("opportunity_sources").update({ last_fetched_at: new Date().toISOString(), last_error: msg.slice(0, 300) }).eq("id", src.id);
+        // a source that keeps failing is tried less and less often (up to every 6 hours), never dropped
+        await db.from("opportunity_sources").update({
+          last_fetched_at: new Date().toISOString(), last_error: msg.slice(0, 300),
+          ...(modern ? { empty_runs: Math.min(20, (Number(src.empty_runs) || 0) + 1) } : {}),
+        }).eq("id", src.id);
         report.push({ source: src.name, found: 0, saved: 0, error: msg });
       }
     }));
@@ -741,52 +884,69 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
     await db.from("alerts").insert({
       kind: "info",
       title: `${added} new ${added === 1 ? "opportunity" : "opportunities"} found${leadsMade ? `, ${leadsMade} added to Leads` : ""}${aiDismissed ? ` (AI removed ${aiDismissed} that didn't fit)` : ""}`,
-      body: "Open Opportunities to review and contact them.",
+      body: waitingContact ? `${waitingContact} have no contact yet: their contact details are being looked up.` : "Open Opportunities to review and contact them.",
       link: "/opportunities",
     });
   }
   const prospects = part === "sources" ? null : await dueProspectSearch().catch((e) => ({ error: String(e?.message ?? e) }));
   const prospectsSaved = prospects && !("error" in prospects) ? (prospects as { saved?: number }).saved ?? 0 : 0;
-  // remembered for the Get started page: proves the schedule is running and shows what the last run did
+  // step 2: contacts for what was saved without one (this run's and earlier ones)
+  const enrich = modern && Date.now() - started < RUN_BUDGET_MS + 15000
+    ? await enrichStep(ask, part === "all" ? 4 : 6).catch((e) => ({ checked: 0, found: 0, not_found: 0, note: String(e?.message ?? e) }))
+    : { checked: 0, found: 0, not_found: 0 };
+  // remembered for Settings: proves the schedule is running and shows what the last run did
   const last = part === "prospects"
     ? { ...(settings?.finder_last_run ?? {}), at: new Date().toISOString(), prospects: prospectsSaved }
     : {
-      at: new Date().toISOString(), added, leads: leadsMade, no_contact: noContact, sources: report.length,
+      at: new Date().toISOString(), added, leads: leadsMade, no_contact: waitingContact, sources: report.length,
+      waiting: Math.max(0, dueSources.length - report.length), contacts_found: enrich.found,
       problems: report.filter((r) => r.error).length,
       prospects: part === "sources" ? Number(settings?.finder_last_run?.prospects ?? 0) : prospectsSaved,
     };
   await db.from("bot_settings").update({ finder_last_run: last }).eq("id", 1);
-  return { added, leads: leadsMade, no_contact: noContact, require_contact: requireContact, ai_dismissed: aiDismissed, ai_used: !!ai, report, sync, prospects };
+  return {
+    added, leads: leadsMade, no_contact: waitingContact, require_contact: requireContact, ai_dismissed: aiDismissed, ai_rescued: aiRescued,
+    ai_used: !!ai, report, sync, prospects, enrich, sources_waiting: Math.max(0, dueSources.length - report.length),
+  };
 }
 
 // ───────────── agent tasks (sent by the orchestrator) ─────────────
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const TASKS: Record<string, TaskHandler> = {
-  // Opportunity Finder: tenders, public posts, platforms and APIs that show someone needs what you sell
+  // Opportunity Finder: tenders, requests and public posts that show someone needs what you sell
   scan_sources: async () => {
     const r = await run("sources");
     const n = r.added;
     const problems = r.report.filter((x) => x.error).length;
+    const bits = [
+      n ? `Found ${plural(n, "new opportunity", "new opportunities")} in ${plural(r.report.length, "source", "sources")}` : "",
+      n && r.leads ? `${r.leads} added to Leads` : "",
+      r.ai_rescued ? `the AI recognised ${r.ai_rescued} described in other words` : "",
+      r.enrich.found ? `found the contact for ${plural(r.enrich.found, "opportunity", "opportunities")}` : "",
+    ].filter(Boolean);
     return {
       leads_found: n,
-      summary: n
-        ? `Found ${n} new ${n === 1 ? "opportunity" : "opportunities"} in ${r.report.length} sources${r.leads ? `, ${r.leads} added to Leads` : ""}`
-        : problems ? `Scanned ${r.report.length} sources, nothing new; ${problems} could not be read (see Sources)` : null,
-      waiting: r.report.length ? null : "No sources to scan yet. Add what you sell in Offerings (or connect your website) and they are created automatically.",
-      sources: r.report.length, problems, no_contact: r.no_contact, ai_used: r.ai_used,
+      summary: bits.length
+        ? bits.join(", ").replace(/^./, (c) => c.toUpperCase())
+        : problems ? `Scanned ${plural(r.report.length, "source", "sources")}, nothing new; ${problems} could not be read (Automation → Sources)` : null,
+      waiting: r.report.length || r.sources_waiting || !("total" in r.sync) || r.sync.total
+        ? null
+        : "Nothing to search for yet. Add what you sell in Settings → Business profile and the searches are created automatically.",
+      sources: r.report.length, problems, waiting_for_contact: r.no_contact, contacts_found: r.enrich.found, ai_used: r.ai_used,
     };
   },
-  // Web Scout: organisations that fit the ideal customer (OpenStreetMap, Google Maps, Serper, Apollo)
+  // Web Scout: organisations that fit the ideal customer, and the contact details of what was found
   scout_companies: async () => {
-    const { count } = await db.from("prospect_searches").select("id", { count: "exact", head: true }).eq("active", true);
-    if (!count) return { waiting: "No organisation searches yet. Connect your website, or add a search in Find clients." };
     // deno-lint-ignore no-explicit-any
-    const p = (await run("prospects")).prospects as any;
-    if (!p) return {}; // every search has run recently
-    if (p.error) return { summary: `The search "${p.search ?? ""}" could not run: ${p.error}`, problem: true };
+    const r = await run("prospects") as any;
+    const p = r.prospects;
+    const contacts = r.enrich?.found ? `found the contact for ${plural(r.enrich.found, "opportunity", "opportunities")}` : "";
+    if (!p) return contacts ? { summary: contacts.replace(/^./, (c: string) => c.toUpperCase()), contacts_found: r.enrich.found } : {};
+    if (p.error) return { summary: `Organisation search could not run: ${p.error}`, problem: true };
     return {
       leads_found: p.saved ?? 0,
-      summary: `Searched "${p.search}": ${p.found} found, ${p.saved} new with a contact${p.verified ? ` (${p.verified} with a checked email)` : ""}`,
-      found: p.found, saved: p.saved, no_contact: p.no_contact,
+      summary: [`Searched "${p.search}": ${p.found} found, ${p.saved} new with a contact${p.verified ? ` (${p.verified} with a checked email)` : ""}`, contacts].filter(Boolean).join("; "),
+      found: p.found, saved: p.saved, no_contact: p.no_contact, contacts_found: r.enrich?.found ?? 0,
     };
   },
 };
@@ -824,12 +984,36 @@ async function handle(body: any, who: { role: "admin" | "rep" }): Promise<Respon
     if (body?.action === "run") return json(await run());
 
     if (body?.action === "sync") {
-      const { offerings, autoOn } = await loadBasics();
-      return json(await syncAutoSources(offerings, autoOn));
+      const { offerings, autoOn, market } = await loadBasics();
+      const { data: sk } = await db.from("app_secrets").select("secret").eq("name", "serper_key").maybeSingle();
+      return json(await syncAutoSources(offerings, autoOn, market, !!sk?.secret));
+    }
+
+    // "Find contact": look for the buyer's contact now (one opportunity, or the next few waiting)
+    if (body?.action === "enrich") {
+      if (!(await hasDiscoveryColumns())) return json({ error: "Run supabase/migrations/025_discovery.sql in Supabase first." }, 400);
+      const { offerings, settings, market } = await loadBasics();
+      const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
+      const ask = aiAsker(ai, offerings, settings, market);
+      if (!body.opportunity_id) return json(await enrichStep(ask, 6));
+      if (!isUuid(body.opportunity_id)) return json({ error: "Opportunity not found" }, 404);
+      const { data: opp } = await db.from("opportunities").select("*").eq("id", body.opportunity_id).maybeSingle();
+      if (!opp) return json({ error: "Opportunity not found" }, 404);
+      const { data: src } = opp.source_id ? await db.from("opportunity_sources").select("kind").eq("id", opp.source_id).maybeSingle() : { data: null };
+      const { data: hk } = await db.from("app_secrets").select("secret").eq("name", "hunter_key").maybeSingle();
+      const patch = await enrichOne({ ...opp, enrich_attempts: 0 }, {
+        db, hunterKey: hk?.secret ?? null,
+        ask: ask ? async (item) => { const v = await ask(item); return v ? { buyer: v.buyer, email: v.email } : null; } : undefined,
+      }, src?.kind ?? null);
+      // asked for by a person: the answer is final either way, so it isn't tried again in the background
+      if (patch.contact_status === "pending") patch.contact_status = "not_found";
+      const { data: updated, error } = await db.from("opportunities").update(patch).eq("id", opp.id).select().single();
+      if (error) return json({ error: error.message }, 400);
+      return json({ found: patch.contact_status === "found", opportunity: updated });
     }
 
     if (body?.action === "test") {
-      const { offerings, minScore } = await loadBasics();
+      const { offerings, minScore, market } = await loadBasics();
       const src = { id: body.source_id || "test", kind: body.kind, url: body.url, query: body.query, follow: !!body.follow, api: body.api ?? {} };
       let items: FoundItem[];
       // deno-lint-ignore no-explicit-any
@@ -839,7 +1023,7 @@ async function handle(body: any, who: { role: "admin" | "rep" }): Promise<Respon
         items = r.items;
         detected = r.detected;
       } else {
-        items = await fetchSource(src, { useSeen: false, follow: !!body.follow, offerings });
+        items = await fetchSource(src, { useSeen: false, follow: !!body.follow, offerings, market });
       }
       const scored = score(items, offerings, body.offering_id ?? null, 0, !!body.api?.trust_all);
       return json({

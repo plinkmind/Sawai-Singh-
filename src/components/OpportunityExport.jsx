@@ -10,7 +10,7 @@ export default function OpportunityExport({ tab, offeringId, offeringName, minSc
   const filters = [offeringName, minScore ? `${minScore}%+ match` : ''].filter(Boolean).join(', ');
 
   const [scope, setScope] = useState(selectedIds.length ? 'selected' : 'tab');
-  const [contactOnly, setContactOnly] = useState(true);
+  const [contactOnly, setContactOnly] = useState(true); // a contact list is only useful with contacts
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 

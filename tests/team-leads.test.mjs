@@ -45,13 +45,15 @@ test('avatars: initials and a stable colour', () => {
 // ───── guards: things that silently break when someone edits one file but not the other ─────
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
 
-test('every admin-only sidebar page is also protected by its route', () => {
-  const layout = read('../src/components/Layout.jsx');
+test('every admin-only settings page is also protected by its route', () => {
+  // the admin-only pages now live in Settings (the six-item sidebar has none)
+  const settings = read('../src/pages/Settings.jsx');
   const app = read('../src/App.jsx');
-  const adminPaths = [...layout.matchAll(/\{ to: '\/([\w-]+)'[^}]*admin: true/g)].map((m) => m[1]);
-  assert.ok(adminPaths.length >= 6, `found ${adminPaths.length} admin pages`);
+  const adminPaths = [...settings.matchAll(/\{ to: '\/settings\/?([\w-]*)'[^}]*admin: true/g)].map((m) => m[1]);
+  assert.ok(adminPaths.length >= 5, `found ${adminPaths.length} admin pages`);
   for (const path of adminPaths) {
-    assert.match(app, new RegExp(`path="${path}" element=\\{<AdminOnly>`), `/${path} is admin-only in the sidebar but not in App.jsx`);
+    const route = path ? `path="${path}" element=\\{<AdminOnly>` : 'index element=\\{<AdminOnly>';
+    assert.match(app, new RegExp(route), `/settings/${path} is admin-only in Settings but not in App.jsx`);
   }
 });
 

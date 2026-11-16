@@ -96,8 +96,13 @@ test('the profile only fills gaps: existing offerings and searches are left alon
   assert.ok(fresh.searches.length > 0 && fresh.searches.every((s) => s.city === 'Jaipur' && s.provider === 'osm'));
   const existing = planFromProfile(p, { offerings: 4, searches: 9, cities: ['Delhi'] }, 'https://acme.test');
   assert.deepEqual([existing.offerings.length, existing.searches.length], [0, 0]);
-  const noCity = planFromProfile({ ...p, cities: [] }, { offerings: 0, searches: 0, cities: [] }, 'https://acme.test');
-  assert.equal(noCity.needs_cities, true);
+  // no city on the website is not a reason to wait: offerings are still created (the
+  // buying-intent searches are built from them) and the market falls back to the country
+  const noCity = planFromProfile({ ...p, cities: [], regions: ['Rajasthan', 'India'] }, { offerings: 0, searches: 0, cities: [] }, 'https://acme.test');
+  assert.equal(noCity.needs_cities, false);
+  assert.equal(noCity.offerings.length, 2);
+  assert.deepEqual(noCity.market, { scope: 'country', country: 'India' });
+  assert.equal(fresh.market.scope, 'local');
 });
 
 test('server and app agree on what the free organisation search can list', () => {

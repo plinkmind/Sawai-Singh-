@@ -400,7 +400,7 @@ export async function osmPlaces(query: string, city: string, max: number): Promi
 
   let j: any = null;
   // two public Overpass servers: try the second if the first is busy
-  for (const server of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+  for (const server of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://overpass.private.coffee/api/interpreter"]) {
     try {
       const res = await fetch(server, {
         method: "POST",
@@ -411,7 +411,7 @@ export async function osmPlaces(query: string, city: string, max: number): Promi
       if (res.ok) { j = await res.json(); break; }
     } catch { /* try the next server */ }
   }
-  if (!j) throw new Error("OpenStreetMap's map server is busy right now. The search will run again on the next automatic check.");
+  if (!j) throw new Error("OpenStreetMap's free map servers are busy right now. This search is tried again in about an hour.");
   if (!(j.elements ?? []).length && a.name.includes("(")) {
     throw new Error(`Could not find the place "${city}" on OpenStreetMap (${a.name.split("(")[1].replace(")", "")}). Try the nearest big city, e.g. Jaipur, Kochi, Bengaluru.`);
   }

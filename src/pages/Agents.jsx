@@ -5,6 +5,7 @@ import { supabase, timeAgo, fmtDateTime } from '../lib/supabase';
 import { useTeam } from '../lib/team';
 import { invokeFn } from '../components/AutopilotSettings';
 import { AGENTS, STATUS, DEFAULT_MINUTES, everyText, stateText } from '../lib/agents';
+import ManagerAssistant from '../components/ManagerAssistant';
 
 const rpc = async (name, args) => {
   const { data, error } = await supabase.rpc(name, args);
@@ -89,7 +90,7 @@ export default function Agents() {
       <div className="page-head">
         <div>
           <h1>AI Agents</h1>
-          <p className="muted">Six agents that find, qualify and contact prospects for you in the background. Everything here is what really happened: no estimates.</p>
+          <p className="muted">Eight agents that find, qualify and contact prospects for you in the background. Everything here is what really happened: no estimates.</p>
         </div>
         {isAdmin && (
           <div className="row">
@@ -101,6 +102,8 @@ export default function Agents() {
         )}
       </div>
       {error && <div className="error">{error}</div>}
+
+      <ManagerAssistant />
 
       <div className="card">
         <h2 className="card-title"><Globe size={16} className="inline-icon" /> Your business</h2>
@@ -139,7 +142,7 @@ export default function Agents() {
             </div>
           </div>
         )}
-        {profile && <p className="small muted" style={{ marginTop: 12 }}>The agents search with your <Link className="link" to="/offerings">Offerings</Link> and <Link className="link" to="/find-clients">Find clients</Link> searches. If the website was your first setup, both were filled in from this profile: check them.</p>}
+        {profile && <p className="small muted" style={{ marginTop: 12 }}>The agents search with your <Link className="link" to="/settings/offerings">Offerings</Link> and <Link className="link" to="/automation/lists">Find clients</Link> searches. If the website was your first setup, both were filled in from this profile: check them.</p>}
       </div>
 
       <div className="stats">

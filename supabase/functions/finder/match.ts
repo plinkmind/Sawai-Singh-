@@ -60,6 +60,8 @@ const INTENT = [
   "need an", "we need", "required", "requirement", "hiring", "seeking", "wanted", "budget", "proposal", "proposals",
   "contract", "agency", "freelancer", "developer needed", "build me", "build a", "create a", "make a",
   "problem statement", "problem statements", "challenge", "grant", "solicits", "invites", "invited", "e-tender", "gem bid", "nit",
+  "request for proposal", "request for proposals", "request for quotation", "request for quotations", "request for quote",
+  "invitation to bid", "empanelment", "supplier", "suppliers", "looking to hire", "recommend a", "any recommendations", "outsource",
 ];
 
 // Words that usually mean news, reports or jobs — not a buyer
@@ -76,6 +78,20 @@ const hasWord = (text: string, w: string) => text.includes(` ${norm(w).trim()} `
 
 export type MatchResult = { offering_id: string | null; score: number; matched: string[] };
 
+// words too common to say anything about an offering
+const STOP = new Set(("and the for with from your our you their this that into over under more most best new all any are can will has have " +
+  "services service solutions solution products product company companies business india indian based custom customised customized " +
+  "professional quality provider providers system systems development management").split(" "));
+
+// The offering's own name says what it is, whatever its category. "Payroll software for
+// schools" → the whole name, plus "payroll" and "software". This is what lets the finder
+// work for any business, not only the categories in DICT.
+export function nameTerms(name: string): { phrase: string | null; words: string[] } {
+  const clean = norm(String(name ?? "").split("(")[0]).trim();
+  const words = clean.split(" ").filter((w) => w.length >= 4 && !STOP.has(w) && !/^\d+$/.test(w));
+  return { phrase: clean.includes(" ") && clean.length <= 60 ? clean : null, words: [...new Set(words)].slice(0, 6) };
+}
+
 export function scoreItem(title: string, summary: string, offerings: any[], hintOfferingId?: string | null): MatchResult {
   const t = norm(title);
   const all = norm(`${title} ${summary}`);
@@ -87,9 +103,20 @@ export function scoreItem(title: string, summary: string, offerings: any[], hint
     const words = new Set<string>();
     for (const d of DICT) if (d.probe.every((p) => key.includes(p))) d.words.forEach((w) => words.add(w));
     for (const k of (o.keywords ?? "").split(",")) if (k.trim()) words.add(k.trim().toLowerCase());
+    const own = nameTerms(o.name ?? "");
+    if (own.phrase) words.add(own.phrase);
 
     let pts = 0;
     const matched: string[] = [];
+    // Single words of the name count for less than a written keyword, and only when
+    // enough of them appear together: one shared word ("reality", "software") proves nothing.
+    const hits = own.words.filter((w) => !words.has(w) && hasWord(all, w));
+    if (hits.length >= Math.min(2, own.words.length)) {
+      for (const w of hits) {
+        pts += hasWord(t, w) ? 1.5 : 1;
+        matched.push(w);
+      }
+    }
     for (const w of words) {
       if (!hasWord(all, w)) continue;
       const weight = w.length <= 2 ? 1 : w.includes(" ") ? 3 : 2;
@@ -111,6 +138,12 @@ export function scoreItem(title: string, summary: string, offerings: any[], hint
 
   return { offering_id: best.id, score: Math.max(0, Math.min(100, Math.round(score))), matched: best.matched.slice(0, 8) };
 }
+
+/** Does the text read like someone asking to buy or hire (whatever the subject)? */
+export const hasBuyingIntent = (title: string, summary = "") => {
+  const all = norm(`${title} ${summary}`);
+  return INTENT.some((w) => hasWord(all, w)) && !NEGATIVE.some((w) => hasWord(all, w));
+};
 
 // Business contacts published in the post itself
 // addresses that are never a real contact: system senders, placeholders, image names like logo@2x.png

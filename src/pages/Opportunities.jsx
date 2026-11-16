@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
   Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound, Bot, MessageSquare, Trash, Target,
-  CalendarClock, FileText, Eye, BrainCircuit, Bookmark, Building2, Download,
+  CalendarClock, FileText, Eye, BrainCircuit, Bookmark, Building2, Download, Search, Megaphone,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { supabase, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { draftFor } from '../finder/drafts';
@@ -19,7 +19,7 @@ const BOT_BADGE = {
   talking: { cls: 'bot', text: 'Bot is talking with them' },
   human: { cls: 'warn', text: 'Needs you — open the conversation' },
   lead: { cls: 'lead', text: 'Interested — in Leads' },
-  no_email: { cls: 'muted', text: 'No email found — contact them on the source site' },
+  no_email: { cls: 'muted', text: 'No email yet — the contact is being looked up; you can also contact them on the source site' },
   unverified: { cls: 'warn', text: 'Email not verified — check it, then use Write email' },
 };
 
@@ -62,7 +62,9 @@ async function invoke(name, body) {
 }
 
 // ───────────── One opportunity card ─────────────
-function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBlock, onNotWaste, settings, selected, onSelect }) {
+const INTENT = { tender: 'Tender', rfp: 'RFP / quotation', request: 'Asking for a vendor' };
+
+function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBlock, onNotWaste, onFindContact, finding, settings, selected, onSelect }) {
   const draft = draftFor(o, offering, settings, readName());
   const badge = o.status !== 'waste' ? BOT_BADGE[o.bot_stage] : null;
   return (
@@ -74,7 +76,8 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         <span className="small muted">{o.source_name} · {timeAgo(o.published_at || o.created_at)}</span>
         {o.budget && <span className="tag muted-tag">{o.budget}</span>}
         <Deadline iso={o.deadline} />
-        {o.kind === 'prospect' && <span className="tag muted-tag" title="Found by Find clients (not a posted requirement)"><Building2 size={12} className="inline-icon" /> Organisation</span>}
+        {INTENT[o.intent] && <span className="tag green-tag" title="A buying signal: someone is asking for this"><Megaphone size={12} className="inline-icon" /> {INTENT[o.intent]}</span>}
+        {o.kind === 'prospect' && <span className="tag muted-tag" title="Found by an organisation search (not a posted requirement)"><Building2 size={12} className="inline-icon" /> Organisation</span>}
         <EmailStatus status={o.email_status} />
         {o.doc_read && <span className="tag muted-tag" title="The tender document (PDF) was read for details"><FileText size={12} className="inline-icon" /> Document read</span>}
         {o.opened_at && <span className="tag on-tag" title={`Opened ${timeAgo(o.opened_at)}`}><Eye size={12} className="inline-icon" /> Email opened</span>}
@@ -100,6 +103,9 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         {o.matched?.length > 0 && <span className="small muted">Matched: {o.matched.slice(0, 5).join(', ')}</span>}
         {o.contact_email && <span className="small"><AtSign size={12} className="inline-icon" /> {o.contact_email}</span>}
         {o.contact_phone && <span className="small"><Phone size={12} className="inline-icon" /> {o.contact_phone}</span>}
+        {o.org_name && o.kind !== 'prospect' && <span className="small"><Building2 size={12} className="inline-icon" /> {o.org_name}</span>}
+        {!o.contact_email && !o.contact_phone && o.contact_status === 'pending' && <span className="small muted"><Search size={12} className="inline-icon" /> Looking for the buyer's contact…</span>}
+        {!o.contact_email && !o.contact_phone && o.contact_status === 'not_found' && <span className="small muted">No public contact found — reply on the source page</span>}
         {o.status === 'contacted' && o.sent_at && <span className="small green-text"><CheckCircle2 size={12} className="inline-icon" /> Emailed {timeAgo(o.sent_at)}</span>}
       </div>
       <div className="otask-actions">
@@ -112,6 +118,11 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
             )}
             <CopyBtn text={draft.reply} label="Copy reply" />
             <a className="btn sm" href={o.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open source</a>
+            {!o.contact_email && !o.contact_phone && o.kind !== 'prospect' && (
+              <button className="btn sm" onClick={() => onFindContact(o)} disabled={finding === o.id} title="Read the source page and the buyer's website for an official contact">
+                <Search size={14} className={finding === o.id ? 'spin' : ''} /> {finding === o.id ? 'Looking…' : 'Find contact'}
+              </button>
+            )}
             <span className="spacer" />
             <button className="btn sm ghost" onClick={() => onContacted(o)} title="You replied on the website or by phone">Mark contacted</button>
             <button className="btn sm ghost danger" onClick={() => onDismiss(o)}><X size={14} /> Not relevant</button>
@@ -119,7 +130,7 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         )}
         {o.status === 'contacted' && (
           <>
-            {o.conversation_id && <Link className="btn sm primary" to={`/inbox?c=${o.conversation_id}`}><MessageSquare size={14} /> Open conversation</Link>}
+            {o.conversation_id && <Link className="btn sm primary" to={`/conversations?c=${o.conversation_id}`}><MessageSquare size={14} /> Open conversation</Link>}
             <a className="btn sm" href={o.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open source</a>
             {o.lead_id && <a className="btn sm" href="/leads">Open in Leads</a>}
             <span className="spacer" />
@@ -129,7 +140,7 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
         {o.status === 'dismissed' && <button className="btn sm ghost" onClick={() => onRestore(o)}>Move back to New</button>}
         {o.status === 'waste' && (
           <>
-            {o.conversation_id && <Link className="btn sm" to={`/inbox?c=${o.conversation_id}`}><MessageSquare size={14} /> See conversation</Link>}
+            {o.conversation_id && <Link className="btn sm" to={`/conversations?c=${o.conversation_id}`}><MessageSquare size={14} /> See conversation</Link>}
             <a className="btn sm" href={o.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open source</a>
             <span className="spacer" />
             <button className="btn sm ghost" onClick={() => onNotWaste(o)} title="You'll handle it yourself">Not waste</button>
@@ -158,7 +169,11 @@ export default function Opportunities() {
   const [selected, setSelected] = useState(() => new Set());
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [contactOnly, setContactOnly] = useState(true);
+  // everything relevant is shown; tick the box to see only the ones you can contact right now
+  const [contactOnly, setContactOnly] = useState(false);
+  const [finding, setFinding] = useState('');
+  const [params] = useSearchParams();
+  const q = (params.get('q') ?? '').trim().toLowerCase(); // from the search box in the top bar
 
   const flash = (t) => { setNotice(t); setTimeout(() => setNotice(''), 5000); };
 
@@ -179,7 +194,6 @@ export default function Opportunities() {
     supabase.from('offerings').select('id, name, description, category').order('created_at').then(({ data }) => setOfferings(data ?? []));
     supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle().then(({ data }) => {
       setSettings(data ?? {});
-      setContactOnly(data?.require_contact !== false);
     });
   }, []);
   useEffect(() => { load(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -199,14 +213,30 @@ export default function Opportunities() {
     load();
   };
 
+  const findContact = async (o) => {
+    setFinding(o.id);
+    setError('');
+    try {
+      const r = await invoke('finder', { action: 'enrich', opportunity_id: o.id });
+      flash(r.found ? 'Contact found and saved.' : 'No public contact found on the source page or the buyer\'s website. Reply on the source page instead.');
+      load();
+    } catch (err) {
+      setError(`Could not look for the contact: ${err.message}`);
+    } finally {
+      setFinding('');
+    }
+  };
+
   const runNow = async () => {
     setRunning(true);
     setError('');
     try {
       const r = await invoke('finder', { action: 'run' });
       const errs = (r.report ?? []).filter((x) => x.error);
-      flash(`Checked ${r.report?.length ?? 0} sources: ${r.added} new ${r.added === 1 ? 'opportunity' : 'opportunities'} with contact details`
-        + `${r.no_contact ? ` (${r.no_contact} skipped: no email or phone)` : ''}.${errs.length ? ` ${errs.length} source(s) had a problem — see Sources.` : ''}`);
+      flash(`Checked ${r.report?.length ?? 0} sources: ${r.added} new ${r.added === 1 ? 'opportunity' : 'opportunities'}`
+        + `${r.no_contact ? ` (${r.no_contact} without a contact yet: being looked up)` : ''}`
+        + `${r.enrich?.found ? `, contact found for ${r.enrich.found} earlier ${r.enrich.found === 1 ? 'one' : 'ones'}` : ''}.`
+        + `${errs.length ? ` ${errs.length} source(s) had a problem — see Automation → Sources.` : ''}`);
       if (tab !== 'new') setTab('new'); else load();
     } catch (err) {
       setError(`Could not run the finder: ${err.message}. Is the "finder" function deployed?`);
@@ -286,8 +316,9 @@ export default function Opportunities() {
 
   const hasContact = (o) => !!((o.contact_email ?? '').trim() || (o.contact_phone ?? '').trim());
   const shown = useMemo(
-    () => rows.filter((o) => (!offFilter || o.offering_id === offFilter) && o.match_score >= minScore && (!contactOnly || hasContact(o))),
-    [rows, offFilter, minScore, contactOnly],
+    () => rows.filter((o) => (!offFilter || o.offering_id === offFilter) && o.match_score >= minScore && (!contactOnly || hasContact(o))
+      && (!q || `${o.title} ${o.org_name ?? ''} ${o.source_name ?? ''}`.toLowerCase().includes(q))),
+    [rows, offFilter, minScore, contactOnly, q],
   );
   const hiddenNoContact = contactOnly ? rows.filter((o) => !hasContact(o)).length : 0;
 
@@ -296,7 +327,7 @@ export default function Opportunities() {
       <div className="page-head">
         <div>
           <h1><Radar size={22} className="inline-icon" /> Opportunities</h1>
-          <p className="muted">Public needs and tenders that match your offerings, found automatically. Review, then contact the good ones in one click.</p>
+          <p className="muted">People and organisations asking for what you sell: tenders, requests for quotation and public posts, found automatically. Matches are kept even before a contact is known; the contact is looked up afterwards.</p>
         </div>
         <div className="row">
           <button className="btn ghost" onClick={() => setExporting(true)} title="Download opportunities with email, phone and Gmail links">
@@ -318,7 +349,7 @@ export default function Opportunities() {
         ) : (
           <span><b>Autopilot is OFF.</b> Turn it on and the bot contacts strong matches, talks with them and books calls by itself.</span>
         )}
-        <Link className="btn sm" to="/knowledge#autopilot">{settings.autopilot_on ? 'Settings' : 'Set up Autopilot'}</Link>
+        <Link className="btn sm" to="/settings/knowledge#autopilot">{settings.autopilot_on ? 'Settings' : 'Set up Autopilot'}</Link>
       </div>
 
       <div className="otabs">
@@ -327,7 +358,6 @@ export default function Opportunities() {
             {t.label}{counts[t.key] !== undefined ? ` (${counts[t.key]})` : ''}
           </button>
         ))}
-        <Link to="/sources" className="otab-link">Sources →</Link>
       </div>
 
       {notice && <div className="onotice">{notice}</div>}
@@ -367,7 +397,7 @@ export default function Opportunities() {
       {loading ? <p className="muted">Loading…</p> : shown.length === 0 ? (
         <div className="empty">
           {tab === 'new'
-            ? <>No new opportunities{contactOnly && hiddenNoContact ? ' with contact details' : ''} yet. Set up <Link className="link" to="/setup">Get started</Link> or add <Link className="link" to="/sources">Sources</Link>, then click <b>Find now</b>.</>
+            ? <>No new opportunities{contactOnly && hiddenNoContact ? ' with contact details' : ''} yet. Add what you sell in <Link className="link" to="/settings">Settings → Business profile</Link>, then click <b>Find now</b>.</>
             : tab === 'bot' ? 'The bot is not talking with anyone right now. Turn on Autopilot in Bot knowledge.'
             : tab === 'waste' ? 'Nothing in Waste. People who say no, or never reply, land here.'
             : 'Nothing here.'}
@@ -375,7 +405,7 @@ export default function Opportunities() {
       ) : shown.map((o) => (
         <OppCard key={o.id} o={o} settings={settings} offering={offerings.find((x) => x.id === o.offering_id)}
           onWrite={openComposer} onContacted={markContacted} onDismiss={(x) => setStatus(x, 'dismissed')}
-          onRestore={(x) => setStatus(x, 'new')} onBlock={block} onNotWaste={notWaste}
+          onRestore={(x) => setStatus(x, 'new')} onBlock={block} onNotWaste={notWaste} onFindContact={findContact} finding={finding}
           selected={selected.has(o.id)} onSelect={toggle} />
       ))}
 

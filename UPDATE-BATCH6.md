@@ -1,0 +1,145 @@
+# Update 6 — discovery that finds buyers, and a six-item app
+
+What changed, what to deploy, and how to check it works.
+
+## 1. What changed
+
+### Discovery (why it was not finding opportunities)
+
+| Problem | Before | Now |
+|---|---|---|
+| Needed a city | No city on the website and none typed → no searches at all | Buying-intent searches are built from your offerings alone. A city only adds optional organisation lists. Target market: local / one country / worldwide (`bot_settings.target_market`, `target_country`) |
+| Found organisations, not buyers | Mostly lists of schools, hospitals… | Every offering gets tender / RFP / request-for-quotation / "looking for" searches (`finder/intent.ts`, `finder/auto.ts`). Tenders and RFPs are handled first |
+| Contact filter threw matches away | A match without an email or phone was never saved; Freelancer was skipped entirely | Every relevant match is saved. A separate step (`finder/enrich.ts`) then looks for the buyer's contact: the source page, its tender document, the buyer's own website, and the AI model if connected. `opportunities.contact_status` = found / pending / not_found. The contact rule now applies to organisation lists only |
+| Manual sources | You managed feeds, portals and keys | Sources are created and rebuilt automatically from offerings + market. The Sources page is under Settings for special cases only |
+| Keyword-only matching | Only the built-in categories matched; other wording was missed | Offerings match by their own name and keywords whatever the category. With an AI model connected, items that read like a request to buy but score low on keywords are read by the model, which also picks the offering and names the buyer. Without a model the keyword rules still work |
+| Slow | Every 3 hours, one organisation search per run | Opportunity Finder and Web Scout run hourly. Sources waiting longest go first; automatic searches that keep finding nothing are checked less often (up to every 6 hours); up to 3 organisation searches per run |
+
+Also fixed: `finder/index.ts` started with a stray line of SQL, which stops the function from loading at all when deployed.
+
+### The schedule files
+
+`006`, `011` and `024` had a real project address and a real secret written into them. They are placeholders again. **Because that secret was inside the project folder (and any copy or ZIP of it), treat it as known to others: make a new one** (step 2.4).
+
+`024_orchestrator_schedule.sql` now refuses to run while a placeholder is left, or when an API key is pasted where the cron secret belongs.
+
+### The app
+
+Six menu items: Dashboard, Opportunities, Leads, AI Conversations, Meetings, Settings.
+
+| Old page | Now |
+|---|---|
+| Get started | Settings → Business profile (website, what you sell, Start automation) |
+| Find clients | Settings → Organisation searches (optional) |
+| Sources | Settings → Discovery sources (managed automatically) |
+| Outreach | AI Conversations → Outreach tab |
+| Inbox | AI Conversations → Inbox tab |
+| Calls | Meetings |
+| Offerings, Bot knowledge | Settings → Your business |
+| Insights, Email performance | Summary on the Dashboard; full pages under Settings → Reports |
+| AI Agents | Status panel on the Dashboard; full page under Settings → AI agents |
+| Team, Website widget | Settings → Optional |
+| Events | Removed from the app (the table and the chatbot's use of it are untouched) |
+| Save post, Proposal | Unchanged tools, opened from their own links |
+
+Old addresses (`/calls`, `/inbox?c=…`, `/knowledge#autopilot`, …) redirect, so links in alert emails keep working. No table and no backend function was deleted.
+
+## 2. Deploy (in this order)
+
+1. **Database**: Supabase → SQL Editor → run `supabase/migrations/025_discovery.sql`. Safe to run again.
+2. **Functions**: redeploy the two that changed.
+   ```
+   supabase functions deploy finder --no-verify-jwt
+   supabase functions deploy orchestrator --no-verify-jwt
+   ```
+   The finder has two new files: `intent.ts` and `enrich.ts`. If you paste files in the Supabase browser editor, add both.
+3. **App**: `npm ci && npm run build`, then publish `dist/` the way you do now (Vercel / Netlify build it themselves on push).
+4. **New cron secret** (do this once):
+   - Make a long random text (40+ characters).
+   - Supabase → Edge Functions → Secrets → set `CRON_SECRET` to it. It must be the same for all five functions.
+   - Open `024_orchestrator_schedule.sql` **in the SQL editor**, replace `YOUR-PROJECT-REF` and `YOUR-CRON-SECRET`, run it. Do not save the file with the secret in it.
+   - If you use the daily / Monday emails, do the same with `014_advanced_schedule.sql`.
+   - In Settings → Bot knowledge → Autopilot press **Connect replies / Reconnect** (the reply webhook key is derived from the cron secret).
+5. In the app: Settings → Business profile → check the offerings and market → **Start automation**.
+
+## 3. Check that it works
+
+Run these in the SQL editor a few minutes after step 4:
+
+```sql
+-- the schedule exists and is active
+select jobname, schedule, active from cron.job where jobname = 'plinkmind-orchestrator';
+-- the orchestrator answers 200 (401 = the secret in the schedule and CRON_SECRET differ)
+select created, status_code, left(content, 200) from net._http_response order by created desc limit 5;
+-- the agents really ran
+select agent, kind, status, finished_at, left(error, 120) from agent_tasks order by created_at desc limit 10;
+-- what discovery saved, and how many still wait for a contact
+select contact_status, count(*) from opportunities where status = 'new' group by 1;
+```
+
+In the app, Settings → Business profile shows the last search and warns when the agents are on but nothing has run for hours.
+
+## 4. Good to know
+
+- **AI model**: semantic matching, buyer names and the fuller website reading need a model connected in Settings → Bot knowledge → Autopilot. Without one the rule-based matching runs.
+- **Open-web search** is optional: save a Serper key in Settings → Organisation searches → Keys and web searches are added automatically (each costs one Serper credit, each is repeated at most twice a day). News and Freelancer searches need no key.
+- **Contacts are never guessed.** A news site's own address is never taken as the buyer's, an address from the AI is only used if it is written on the page, and every email's domain is checked for a mail server. Opportunities with no public contact stay in the list, marked "No public contact found", with the link to reply on the source page.
+- Emails to prospects go out only while Autopilot is on, as before.
+
+## 5. Tests
+
+`npm run check` — shared files in sync, 92 tests (new: `tests/discovery.test.mjs`, plus additions to the setup, website and database tests), and the build.
+
+## 6. Automation: its own menu item, with source cards (app + finder)
+
+**Deploy:** push the app, and redeploy the finder (`supabase functions deploy finder --no-verify-jwt`). No SQL.
+
+**Menu:** Dashboard, Opportunities, Leads, AI Conversations, Meetings, **Automation**, Settings. Automation has one header (status, Start / Pause, Search now) and three tabs:
+
+1. **Sources** — one switch for automatic searches, then every direct source as a card with a label (Free / Needs your key / Needs your seller account) and a switch. Search box and filters on top.
+2. **Organisation lists** — "Who" + "Where" + offering, then Add.
+3. **Agents and activity** — each agent's status, timing and log.
+
+Old addresses (`/settings/sources`, `/settings/agents`, `/find-clients`, …) redirect.
+
+**Two ways to add a source yourself**
+- **Add your own source** — paste a page or RSS address; the app shows what it reads before saving.
+- **Add a platform with API key** — pick a known platform or paste any JSON API address, paste the key, Test, Save. The key is stored on the server only.
+
+**New sources**
+
+| Source | Needs | Notes |
+|---|---|---|
+| TED — European Union | nothing | |
+| UK — Find a Tender | nothing | last 7 days of tender notices |
+| World Bank | nothing | |
+| SAM.gov — United States | free key from sam.gov | checked once a day: the free key allows few calls |
+| TradeIndia | User ID, Profile ID and key from My Inquiry API | every inquiry is kept (no match filter) |
+| Google News | nothing | added to the automatic searches, one per offering |
+
+**None of the new ones has been tried against the live service** (they could not be reached from where this was built). Turn each on and press the flask icon: it shows what was read. If one shows nothing or an error, send the message and its settings in `src/finder/catalog.js` get corrected. GeM has no official public API, so it was not added.
+
+### Adding a source to the catalogue
+
+Edit **`src/finder/catalog.js` only**: copy one entry and change it. The top of that file explains every field, including date tokens for APIs that need a date range and `key.extra` for platforms that want an account id as well as a key. `npm test` checks each entry.
+
+## 7. Two more agents: Sales Manager and Assistant
+
+**Deploy:** run `supabase/migrations/026_manager_assistant.sql` in Supabase, then
+```
+supabase functions deploy notify --no-verify-jwt
+supabase functions deploy orchestrator --no-verify-jwt
+```
+`notify` has a new file, `briefing.ts`. Then push the app.
+
+**Sales Manager** (every 4 hours) reviews the pipeline and the other agents and keeps one list, shown in Automation → Agents and activity:
+- urgent: good leads with no activity for 2+ days, matching tenders closing within 5 days that nobody answered, prospects waiting for a meeting time, conversations waiting 4+ hours, an agent with an error
+- worth a look: active leads with no owner (teams only), meetings tomorrow with no link, good opportunities with no public contact, an agent waiting for you, many sources failing
+
+It also **learns from results** (suggestion 1): an automatic search with 12+ rejected results in 30 days and none accepted is paused, with a note saying why; your own sources are only reported. When enough matches near the line were judged, it suggests raising or lowering the minimum match %. It never changes that setting itself. Only new urgent items create an alert, so it doesn't repeat itself.
+
+**Assistant** sends one summary a day at the time you choose (India time), on WhatsApp and by email: opportunities found (with the best ones), contacts found, new and hot leads, emails sent, meetings booked, deals won, conversations waiting, today's remaining and tomorrow's meetings, and the Manager's top items. "Send now" sends it straight away.
+
+**WhatsApp delivery.** It uses the WhatsApp Business number already connected in Settings → Bot knowledge → Channels. WhatsApp only delivers a business's free-text message within 24 hours of your last message to that number. For delivery every day, create a **Utility** template once in WhatsApp Manager with the body `Your PlinkMind daily summary: {{1}}`, and write its name in the Assistant's settings; the summary is then sent on one line. Without either, the summary still goes by email and is shown in the app, with the reason WhatsApp refused.
+
+Not tried against the live WhatsApp API from here: press **Send now** once after deploying and check it arrives.

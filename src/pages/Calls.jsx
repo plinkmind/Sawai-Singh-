@@ -57,7 +57,7 @@ function CallCard({ c, onStatus, onReschedule }) {
           {c.phone && <a className="btn sm primary" href={`tel:${c.phone}`}><Phone size={14} /> {c.phone}</a>}
           {c.meet_url && <a className="btn sm" href={c.meet_url} target="_blank" rel="noreferrer"><Video size={14} /> Join video call</a>}
           {c.email && <a className="btn sm" href={`mailto:${c.email}`}><Mail size={14} /> Email</a>}
-          {c.conversation_id && <Link className="btn sm" to={`/inbox?c=${c.conversation_id}`}><MessagesSquare size={14} /> Chat</Link>}
+          {c.conversation_id && <Link className="btn sm" to={`/conversations?c=${c.conversation_id}`}><MessagesSquare size={14} /> Chat</Link>}
         </div>
         {c.notes && <div className="small muted" style={{ marginTop: 6, whiteSpace: 'pre-wrap' }}>{c.notes}</div>}
         {(moving || !c.scheduled_at) && c.status !== 'done' && (
@@ -164,7 +164,7 @@ export default function Calls() {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1><PhoneCall size={22} className="inline-icon" /> Calls</h1>
+          <h1><PhoneCall size={22} className="inline-icon" /> Meetings</h1>
           <p className="muted">Calls booked by the chatbot or your team. You get an alert when a call is booked and 30 minutes before it.</p>
         </div>
         <div className="row">

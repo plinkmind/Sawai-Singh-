@@ -116,30 +116,42 @@ export async function readPdf(url: string, ua: string): Promise<string> {
   return String(Array.isArray(text) ? text.join(" ") : text).replace(/\s+/g, " ").trim().slice(0, 8000);
 }
 
-// ───────────── AI double-check ─────────────
-export type AiVerdict = { fit: "yes" | "maybe" | "no"; reason: string; deadline: string | null; budget: string | null; email: string | null };
+// ───────────── AI matching ─────────────
+// One model does three jobs in one call: is this a real chance to sell (qualification),
+// which offering does it fit, even when it is described in other words (semantic matching),
+// and what are the deadline, budget, buyer and contact (analysis).
+export type AiVerdict = {
+  fit: "yes" | "maybe" | "no"; reason: string; deadline: string | null; budget: string | null; email: string | null;
+  offering_id: string | null; buyer: string | null;
+};
 
-export async function aiCheck(ai: AIConfig, item: { title: string; summary: string }, offerings: any[], company: string): Promise<AiVerdict | null> {
-  const list = offerings.slice(0, 12).map((o) => `- ${o.name}${o.category ? ` (${o.category})` : ""}: ${String(o.description ?? "").slice(0, 200)}`).join("\n");
+export async function aiCheck(ai: AIConfig, item: { title: string; summary: string }, offerings: any[], company: string, where = "India"): Promise<AiVerdict | null> {
+  const shown = offerings.slice(0, 12);
+  const list = shown.map((o, i) => `${i + 1}. ${o.name}${o.category ? ` (${o.category})` : ""}: ${String(o.description ?? "").slice(0, 200)}${o.target_customers ? ` Buyers: ${String(o.target_customers).slice(0, 120)}` : ""}`).join("\n");
   const raw = await aiChat(ai, [
     {
       role: "system",
       content:
-        `You screen business opportunities for ${company}, an Indian company. Its offerings:\n${list}\n\n` +
+        `You screen business opportunities for ${company}, which sells in: ${where}. Its offerings:\n${list}\n\n` +
         "Decide if the opportunity is a real chance to SELL one of these offerings (a buyer, tender, RFP, requirement or project). " +
+        "Judge by meaning, not by exact words: the buyer may describe the need in different terms. " +
         'News about a competitor, a job vacancy, a finished project or an unrelated product is "no". ' +
-        'Answer ONLY JSON: {"fit":"yes|maybe|no","reason":"max 15 words","deadline":"YYYY-MM-DD or null","budget":"amount with currency or null","email":"contact email or null"}',
+        'Answer ONLY JSON: {"fit":"yes|maybe|no","offering":number of the best matching offering or null,"reason":"max 15 words",' +
+        '"buyer":"name of the organisation that wants to buy, or null","deadline":"YYYY-MM-DD or null","budget":"amount with currency or null","email":"contact email written in the text, or null"}',
     },
     { role: "user", content: `Title: ${item.title}\nDetails: ${String(item.summary ?? "").slice(0, 2500)}` },
-  ], { json: true, maxTokens: 200, timeoutMs: 30000 });
+  ], { json: true, maxTokens: 220, timeoutMs: 30000 });
   const j = parseJsonLoose(raw);
   if (!j || !["yes", "maybe", "no"].includes(j.fit)) return null;
   const d = typeof j.deadline === "string" && /^\d{4}-\d{2}-\d{2}/.test(j.deadline) ? new Date(`${j.deadline.slice(0, 10)}T18:00:00+05:30`) : null;
+  const n = Number(j.offering);
   return {
     fit: j.fit,
     reason: String(j.reason ?? "").slice(0, 200),
     deadline: d && !isNaN(d.getTime()) && d.getTime() > Date.now() - 86400000 ? d.toISOString() : null,
     budget: typeof j.budget === "string" && /\d/.test(j.budget) ? j.budget.slice(0, 60) : null,
     email: typeof j.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(j.email) ? j.email.toLowerCase() : null,
+    offering_id: Number.isInteger(n) && n >= 1 && n <= shown.length ? shown[n - 1].id ?? null : null,
+    buyer: typeof j.buyer === "string" && j.buyer.trim().length >= 2 && !/^(null|none|unknown|n\/a)$/i.test(j.buyer.trim()) ? j.buyer.trim().slice(0, 150) : null,
   };
 }

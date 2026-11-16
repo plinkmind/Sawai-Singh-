@@ -1,12 +1,15 @@
 // ─────────────────────────────────────────────────────────────
-// Get started: turn "what you sell" + "where you sell" into Find clients searches.
+// Business profile: turn "what you sell" into the searches the agents run.
 //
-//   Offering "Education by XR"  →  who buys it: "Schools, colleges"
-//   Cities: "Jaipur, Delhi"
-//   → searches: Schools · Jaipur, Schools · Delhi, Colleges · Jaipur, Colleges · Delhi
+// 1. Buying-intent searches (always): built from the offerings alone. No city needed.
+//      Offering "VR lab"  →  "vr lab" tender / RFP / request for quotation / looking for
+//    The server builds and runs them (supabase/functions/finder/intent.ts); buyerSearches()
+//    below shows the same words on the Business profile page.
 //
-// Searches use OpenStreetMap (free, no key). The words below must stay in step with
-// OSM_KINDS in supabase/functions/finder/prospects.ts (the server decides what to look for).
+// 2. Organisation lists (optional, only when cities are given):
+//      "Schools, colleges" × "Jaipur, Delhi" → Schools · Jaipur, Schools · Delhi, …
+//    These use OpenStreetMap (free, no key). The words below must stay in step with
+//    OSM_KINDS in supabase/functions/finder/prospects.ts (the server decides what to look for).
 // ─────────────────────────────────────────────────────────────
 
 // Ready ideas per offering category, used when an offering has no "who buys it" yet
@@ -63,10 +66,27 @@ export const citiesOf = (text) => splitList(text).slice(0, 8);
 const MAX_PER_OFFERING = 4;
 const MAX_SEARCHES = 40;
 
+/** The words a buyer would use for an offering (same rule as searchTerms in finder/intent.ts). */
+export function searchTerms(o, max = 3) {
+  const own = String(o?.keywords ?? '').split(/,|;|\n/).map((x) => x.trim().toLowerCase()).filter((k) => k.length >= 3);
+  const name = String(o?.name ?? '').split('(')[0].replace(/[^\p{L}\p{N}&/+ -]+/gu, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  const out = [];
+  for (const t of [...own, name]) if (t.length >= 3 && !out.includes(t)) out.push(t);
+  return out.slice(0, max);
+}
+
+/** What the agents search for, per offering: people asking to buy. Never needs a city. */
+export function buyerSearches(offerings) {
+  return offerings.filter((o) => o.active !== false).flatMap((o) =>
+    searchTerms(o).map((term) => ({ offering_id: o.id, offering_name: o.name, term })));
+}
+
 /**
- * The searches Get started will create.
- * Returns { searches, skipped } — skipped = customer types OpenStreetMap can't list
- * (they can still be searched with a Serper or Google key on Find clients).
+ * The searches set up from the Business profile.
+ *   intent   — buying-intent searches (always there once an offering exists)
+ *   searches — optional organisation lists, only when cities are given
+ *   skipped  — customer types OpenStreetMap can't list (searchable with a Serper or Google key)
+ * No city is never a dead end: intent searches don't use one.
  */
 export function planSearches(offerings, citiesText) {
   const cities = citiesOf(citiesText);
@@ -85,5 +105,5 @@ export function planSearches(offerings, citiesText) {
       }
     }
   }
-  return { searches: searches.slice(0, MAX_SEARCHES), skipped: [...skipped], cities };
+  return { searches: searches.slice(0, MAX_SEARCHES), skipped: [...skipped], cities, intent: buyerSearches(offerings) };
 }

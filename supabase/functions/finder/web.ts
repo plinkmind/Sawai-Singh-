@@ -81,11 +81,24 @@ export async function probeUrl(url: string): Promise<{ type: string; text: strin
 export async function fetchHtml(url: string): Promise<string> {
   if (!/^https?:\/\//i.test(url)) throw new Error("Address must start with https://");
   if (!(await robotsAllowed(url))) throw new Error("This site's robots.txt does not allow automated reading of this page");
-  const res = await fetch(url, {
+  const get = () => fetch(url, {
     headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml" },
     redirect: "follow",
     signal: AbortSignal.timeout(20000),
   });
+  let res: Response;
+  try {
+    res = await get();
+  } catch {
+    // a dropped connection is often a passing fault: one more try before reporting it
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      res = await get();
+    } catch (e) {
+      const m = String((e as Error)?.message ?? e);
+      throw new Error(/timed? ?out|abort/i.test(m) ? "The site did not answer in time" : "The site closed the connection (it may not accept automated reading)");
+    }
+  }
   if (!res.ok) throw new Error(`Page answered ${res.status}`);
   const type = res.headers.get("content-type") ?? "";
   if (type && !/html|xml|text/i.test(type)) throw new Error("This address is not a web page");

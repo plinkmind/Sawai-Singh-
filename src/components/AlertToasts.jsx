@@ -76,7 +76,7 @@ export function useAlerts() {
         const mins = Math.max(0, Math.round((at - now) / 60000));
         const who = [c.name, c.organization].filter(Boolean).join(', ') || 'a lead';
         shown.current.add(`who:${who}`);
-        push({ id: `soon:${c.id}`, title: `Call in ${mins} min: ${who}`, body: [c.phone, c.topic].filter(Boolean).join(' · '), link: '/calls', sticky: true });
+        push({ id: `soon:${c.id}`, title: `Call in ${mins} min: ${who}`, body: [c.phone, c.topic].filter(Boolean).join(' · '), link: '/meetings', sticky: true });
       }
       saveSeen(seen);
     };

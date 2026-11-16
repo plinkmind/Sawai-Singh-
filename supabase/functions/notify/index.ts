@@ -1,6 +1,6 @@
 // PlinkMind Sales — email sending (Brevo) and call reminders
 //
-// Deploy:  supabase functions deploy notify --no-verify-jwt
+// Deploy:  supabase functions deploy notify --no-verify-jwt   (files: index.ts, briefing.ts, security.ts, tenant.ts, tasks.ts)
 // Secrets: BREVO_API_KEY, CRON_SECRET, SITE_URL (your Vercel address, used in alert links)
 //
 // Actions (POST JSON):
@@ -8,12 +8,17 @@
 //   { action: "test_email" }                                                → logged-in user; emails the alert addresses
 //   { action: "reminders" }                                                 → cron; calls starting in ≤ 30 min
 //   { action: "daily" }   → cron 9:15 am: leads waiting, next steps due, tenders closing soon, AI lead scores
+//   { action: "brief_now" }  → admin: send the daily summary now (WhatsApp + email)
+//   agent tasks: reminders (Meeting Scheduler), manage (Sales Manager), daily_brief (Assistant)
 //   { action: "weekly" }  → cron Monday 9 am (or "Send report now"): weekly report email + CSV backup of leads
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, withCors } from "./security.ts";
-import { runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
+import { requireOrgId, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { runAgentTask, type TaskHandler } from "./tasks.ts";
+import { briefDue, briefText, type DayStats, istClock, managerItems, oneLine, type PipelineData, scoreAdvice, sourceVerdicts, waNumber } from "./briefing.ts";
+
+const DAY = 86400000;
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -319,12 +324,181 @@ async function weekly(force = false) {
   return { ok: true, sent_to: to, leads_in_backup: all?.length ?? 0 };
 }
 
+// ───────────── Sales Manager: reviews the pipeline and the other agents ─────────────
+const iso = (ms: number) => new Date(ms).toISOString();
+
+async function manage() {
+  const s = await getSettings();
+  const now = Date.now();
+  const oppCols = "id, title, org_name, status, match_score, deadline, created_at, source_id, lead_id";
+  // deno-lint-ignore no-explicit-any
+  let opps: any = await db.from("opportunities").select(`${oppCols}, contact_status`).gte("created_at", iso(now - 30 * DAY)).limit(5000);
+  if (opps.error) opps = await db.from("opportunities").select(oppCols).gte("created_at", iso(now - 30 * DAY)).limit(5000); // before 025
+  const [leads, calls, convs, agents, sources, team] = await Promise.all([
+    db.from("leads").select("id, name, organization, stage, temperature, assigned_to, updated_at").not("stage", "in", '("won","lost")').limit(2000),
+    db.from("calls").select("id, name, organization, status, scheduled_at, meet_url").in("status", ["requested", "scheduled"]).limit(500),
+    db.from("conversations").select("id, unread, status, last_message_at").eq("unread", true).neq("status", "closed").limit(500),
+    db.from("agents").select("kind, status, last_error, waiting_for"),
+    db.from("opportunity_sources").select("id, name, active, auto, last_error").limit(1000),
+    plain.from("team_members").select("user_id", { count: "exact", head: true }).eq("org_id", requireOrgId()),
+  ]);
+  const data: PipelineData = {
+    leads: leads.data ?? [], opportunities: opps.data ?? [], calls: calls.data ?? [], conversations: convs.data ?? [],
+    // the Manager doesn't report on itself or on the Assistant's "add your number" note
+    agents: (agents.data ?? []).filter((a) => !["sales_manager", "assistant"].includes(a.kind)),
+    sources: sources.data ?? [], rolesOn: (team.count ?? 1) > 1,
+  };
+  const items = managerItems(data, now);
+
+  // learning from results
+  const verdict = sourceVerdicts(data.sources, data.opportunities);
+  for (const p of verdict.pause) {
+    await db.from("opportunity_sources").update({
+      active: false, manager_note: `Paused by the Sales Manager on ${istClock(now).date}: ${p.rejected} results in 30 days, none accepted. Turn it on again any time.`,
+    }).eq("id", p.id);
+  }
+  const advice = scoreAdvice(data.opportunities, Number(s.finder_min_score ?? 35));
+
+  // tell the team only about urgent things that were not on the previous list
+  const { data: prev } = await db.from("agent_reports").select("items").eq("agent", "sales_manager").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  // deno-lint-ignore no-explicit-any
+  const before = new Set(((prev?.items ?? []) as any[]).map((i) => i.kind));
+  const fresh = items.filter((i) => i.level === "high" && !before.has(i.kind));
+  const urgent = items.filter((i) => i.level === "high").length;
+  await db.from("agent_reports").insert({
+    agent: "sales_manager",
+    title: items.length ? `${items.length} ${items.length === 1 ? "thing needs" : "things need"} attention${urgent ? ` (${urgent} urgent)` : ""}` : "Nothing needs you right now",
+    items, data: { advice, paused: verdict.pause, flagged: verdict.flag },
+  });
+  await db.from("agent_reports").delete().lt("created_at", iso(now - 45 * DAY));
+  if (fresh.length) {
+    await db.from("alerts").insert({
+      kind: "info", title: `Sales Manager: ${fresh[0].title}${fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ""}`,
+      body: fresh.slice(0, 3).map((i) => i.detail).filter(Boolean).join("\n").slice(0, 500), link: fresh[0].link,
+    });
+  }
+  return { items, urgent, paused: verdict.pause.length, flagged: verdict.flag.length, advice };
+}
+
+// ───────────── Assistant: one summary a day, on WhatsApp and email ─────────────
+const istTime = (isoTime: string) => new Date(isoTime).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", hour12: true });
+
+async function dayStats(now: number): Promise<DayStats> {
+  const today = istClock(now).date;
+  const start = new Date(`${today}T00:00:00+05:30`).getTime();
+  const from = iso(start);
+  const endToday = iso(start + DAY);
+  const endTomorrow = iso(start + 2 * DAY);
+  const count = (r: { count: number | null; error: unknown }) => (r.error ? 0 : r.count ?? 0);
+  const [found, contacts, emails, newLeads, hot, booked, won, waiting, meetings] = await Promise.all([
+    db.from("opportunities").select("title, org_name, match_score").gte("created_at", from).not("status", "in", '("deleted","dismissed")').order("match_score", { ascending: false }).limit(500),
+    db.from("opportunities").select("id", { count: "exact", head: true }).gte("enriched_at", from).eq("contact_status", "found"),
+    db.from("email_log").select("id", { count: "exact", head: true }).gte("created_at", from).in("kind", ["autopilot", "opportunity"]),
+    db.from("leads").select("id", { count: "exact", head: true }).gte("created_at", from),
+    db.from("leads").select("id", { count: "exact", head: true }).eq("temperature", "hot").not("stage", "in", '("won","lost")'),
+    db.from("calls").select("id", { count: "exact", head: true }).gte("created_at", from).in("status", ["scheduled", "done"]),
+    db.from("leads").select("id", { count: "exact", head: true }).eq("stage", "won").gte("updated_at", from),
+    db.from("conversations").select("id", { count: "exact", head: true }).eq("unread", true).neq("status", "closed"),
+    db.from("calls").select("name, organization, scheduled_at").eq("status", "scheduled").gte("scheduled_at", iso(now)).lt("scheduled_at", endTomorrow).order("scheduled_at").limit(30),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const row = (c: any) => ({ when: istTime(c.scheduled_at), who: String(c.organization || c.name || "Prospect").slice(0, 60) });
+  const list = meetings.data ?? [];
+  return {
+    opportunities: found.data?.length ?? 0,
+    best: (found.data ?? []).filter((o) => Number(o.match_score) >= 50).slice(0, 3).map((o) => `${o.org_name ? `${o.org_name}: ` : ""}${o.title}`),
+    contacts: count(contacts), emails: count(emails), leads: count(newLeads), hot: count(hot), booked: count(booked), won: count(won), waiting: count(waiting),
+    today: list.filter((c) => c.scheduled_at < endToday).map(row),
+    tomorrow: list.filter((c) => c.scheduled_at >= endToday).map(row),
+  };
+}
+
+// Sends on WhatsApp. Returns "sent", or the plain reason it could not be sent.
+async function sendBriefOnWhatsApp(s: Record<string, unknown>, text: string, now: number): Promise<string> {
+  const to = waNumber(s.brief_whatsapp_to);
+  if (!to) return "Add your WhatsApp number (with country code) to get the summary there.";
+  const { data: tok } = await db.from("app_secrets").select("secret").eq("name", "wa_token").maybeSingle();
+  const phoneId = String(s.wa_phone_number_id ?? "").trim();
+  if (!tok?.secret || !phoneId) return "WhatsApp is not connected yet (Settings → Bot knowledge → Channels).";
+  const template = String(s.brief_template ?? "").trim();
+  // deno-lint-ignore no-explicit-any
+  let payload: any;
+  if (template) {
+    payload = { type: "template", template: { name: template, language: { code: String(s.brief_template_lang || "en") }, components: [{ type: "body", parameters: [{ type: "text", text: oneLine(text) }] }] } };
+  } else {
+    // Without a template WhatsApp only delivers inside 24 hours of your last message to the business number.
+    const { data: chat } = await db.from("conversations").select("last_message_at").eq("channel", "whatsapp").eq("external_id", to).order("last_message_at", { ascending: false }).limit(1).maybeSingle();
+    if (!chat?.last_message_at || now - new Date(chat.last_message_at).getTime() > 23.5 * 3600000) {
+      return "WhatsApp did not allow today's message: without an approved template it only delivers within 24 hours of your last message to your business number. Send “hi” to that number, or add a template name.";
+    }
+    payload = { type: "text", text: { body: text, preview_url: false } };
+  }
+  const res = await fetch(`https://graph.facebook.com/${String(s.meta_api_version || "v25.0")}/${phoneId}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${tok.secret}` },
+    body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to, ...payload }),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (res.ok) return "sent";
+  const j = await res.json().catch(() => ({}));
+  const e = j?.error ?? {};
+  if (e.code === 190) return "WhatsApp refused the access token (expired or wrong). Paste a new one in Settings → Bot knowledge → Channels.";
+  if (e.code === 132001 || e.code === 132000) return `WhatsApp does not know the template “${template}” in language “${s.brief_template_lang || "en"}”, or its body does not have exactly one {{1}}.`;
+  return `WhatsApp answered: ${String(e.message ?? res.status).slice(0, 200)}`;
+}
+
+// force = "Send now": ignores the on/off switch and the time, and does not count as today's summary
+async function dailyBrief(force = false) {
+  const s = await getSettings();
+  const now = Date.now();
+  if (!force) {
+    if (!s.brief_on) return { skipped: "off" as const };
+    if (!briefDue(now, String(s.brief_time ?? "18:30"), s.brief_last_sent ? String(s.brief_last_sent) : null)) return { skipped: "not_time" as const };
+  }
+  const stats = await dayStats(now);
+  const { data: report } = await db.from("agent_reports").select("items, created_at").eq("agent", "sales_manager").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  const actions = report && now - new Date(report.created_at).getTime() < 12 * 3600000 ? (report.items ?? []) : [];
+  const dayLabel = new Date(now).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "short" });
+  const text = briefText(String(s.company_name ?? ""), dayLabel, stats, actions);
+
+  const whatsapp = await sendBriefOnWhatsApp(s, text, now).catch((e) => `WhatsApp could not be reached: ${String(e?.message ?? e).slice(0, 150)}`);
+  let emailed = false;
+  const to = alertList(s);
+  if (s.brief_email !== false && to.length && BREVO_API_KEY) {
+    try { await brevo(to, `Daily summary — ${dayLabel}`, `${text.replace(/\*/g, "")}${SITE_URL ? `\n\nOpen the app: ${SITE_URL}` : ""}`, s); emailed = true; } catch (e) { console.error("brief email", e); }
+  }
+  await db.from("agent_reports").insert({ agent: "assistant", title: `Daily summary — ${dayLabel}`, body: text, data: { stats, whatsapp, emailed, forced: force } });
+  if (!force) await db.from("bot_settings").update({ brief_last_sent: istClock(now).date }).eq("id", 1);
+  return { sent: true as const, whatsapp, emailed, text };
+}
+
 // ───────────── agent tasks (sent by the orchestrator) ─────────────
 const TASKS: Record<string, TaskHandler> = {
   // Meeting Scheduler: reminds the team 30 minutes before each booked call
   reminders: async () => {
     const r = await reminders();
     return { summary: r.reminded ? `Sent ${r.reminded} call reminder${r.reminded === 1 ? "" : "s"}` : null, reminded: r.reminded };
+  },
+  // Sales Manager: what needs a person today, and what the results teach
+  manage: async () => {
+    const r = await manage();
+    const bits = [
+      r.items.length ? `${r.items.length} ${r.items.length === 1 ? "thing needs" : "things need"} attention${r.urgent ? ` (${r.urgent} urgent)` : ""}` : "nothing needs you right now",
+      r.paused ? `paused ${r.paused} ${r.paused === 1 ? "search" : "searches"} that only brought rejected results` : "",
+      r.advice ? `suggests a minimum match of ${r.advice.to}% instead of ${r.advice.from}%` : "",
+    ].filter(Boolean);
+    return { summary: `Reviewed the pipeline: ${bits.join("; ")}`, attention: r.items.length, urgent: r.urgent, paused: r.paused };
+  },
+  // Assistant: the daily summary, once a day at the chosen time
+  daily_brief: async () => {
+    const r = await dailyBrief(false);
+    if ("skipped" in r) return {}; // switched off, or not yet time: nothing to log
+    const how = [r.whatsapp === "sent" ? "WhatsApp" : "", r.emailed ? "email" : ""].filter(Boolean).join(" and ");
+    return {
+      summary: how ? `Sent today's summary by ${how}` : "Today's summary is ready in the app (it could not be sent)",
+      waiting: r.whatsapp === "sent" ? null : r.whatsapp,
+      whatsapp: r.whatsapp, emailed: r.emailed,
+    };
   },
 };
 
@@ -362,6 +536,12 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
   if (body?.action === "daily") return json(await daily());
   if (body?.action === "weekly") return json(await weekly(true));
   if (body?.action === "reminders") return json(await reminders());
+  // "Send now" on the Agents page: the summary as it stands, to WhatsApp and email
+  if (body?.action === "brief_now") {
+    if (member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
+    const r = await dailyBrief(true);
+    return json(r);
+  }
 
   if (body?.action === "invite_member") {
     if (member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);

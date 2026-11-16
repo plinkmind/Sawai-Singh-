@@ -5,7 +5,7 @@
 //   2. queues each agent's repeating task when it is due (per organisation, only while its agents are running)
 //   3. claims the due tasks and hands each one to the function that does the work:
 //        scan_sources, scout_companies → finder      outreach, qualify_leads → autopilot
-//        reminders → notify                          analyze_website → here (website.ts)
+//        reminders, manage, daily_brief → notify     analyze_website → here (website.ts)
 // Each worker reports the real outcome to the queue. The AI Agents page reads the
 // agents, agent_tasks and agent_activity tables: it shows nothing that didn't happen.
 //
@@ -47,6 +47,8 @@ const WORKER: Record<string, string> = {
   outreach: "autopilot",
   qualify_leads: "autopilot",
   reminders: "notify",
+  manage: "notify",
+  daily_brief: "notify",
   analyze_website: "orchestrator",
 };
 
@@ -59,7 +61,7 @@ async function analyzeWebsite(task: AgentTask) {
   if (!site) {
     // an organisation from before this update: use the address already saved in Bot knowledge
     const known = String(settings?.website_url || settings?.website || "").trim();
-    if (!known) return { waiting: "Connect your website (AI Agents → Your business) so the agents can learn what you sell." };
+    if (!known) return { waiting: "Connect your website (Settings → Business profile) so the agents can learn what you sell." };
     const { data: made, error } = await db.from("websites").insert({ url: known }).select().single();
     if (error) throw new Error(error.message);
     site = made;
@@ -127,14 +129,12 @@ async function analyzeWebsite(task: AgentTask) {
     // put the profile to work, only where nothing is set up yet
     let offeringsMade = 0;
     let searchesMade = 0;
-    let needsCities = false;
     if (profile) {
       const [{ count: offeringCount }, { count: searchCount }] = await Promise.all([
         db.from("offerings").select("id", { count: "exact", head: true }),
         db.from("prospect_searches").select("id", { count: "exact", head: true }),
       ]);
       const plan = planFromProfile(profile, { offerings: offeringCount ?? 0, searches: searchCount ?? 0, cities: list(settings?.target_cities) }, site.url);
-      needsCities = plan.needs_cities;
       let firstOffering: string | null = null;
       if (plan.offerings.length) {
         const { data: made, error } = await db.from("offerings").insert(plan.offerings).select("id");
@@ -155,6 +155,14 @@ async function analyzeWebsite(task: AgentTask) {
       if (!String(settings?.about ?? "").trim() && profile.description) patch.about = profile.description;
       if (!String(settings?.target_cities ?? "").trim() && profile.cities.length) patch.target_cities = profile.cities.slice(0, 6).join(", ");
       if (Object.keys(patch).length) await db.from("bot_settings").update(patch).eq("id", 1);
+      // Suggest the target market from the website (local when it names cities, else the whole
+      // country). Separate update: on an install without 025_discovery.sql it is simply skipped.
+      if (!String(settings?.target_market ?? "").trim()) {
+        const market: Record<string, unknown> = { target_market: plan.market.scope };
+        if (plan.market.country && !String(settings?.target_country ?? "").trim()) market.target_country = plan.market.country;
+        const { error } = await db.from("bot_settings").update(market).eq("id", 1);
+        if (error) console.warn("target market not saved (run 025_discovery.sql):", error.message);
+      }
     }
 
     await db.from("websites").update({
@@ -164,13 +172,14 @@ async function analyzeWebsite(task: AgentTask) {
 
     const host = new URL(site.url).hostname.replace(/^www\./, "");
     const did = [
-      keepEdits ? "kept your edited profile" : `${oldProfile ? "updated" : "built"} your business profile${method === "rules" ? " (basic reading — connect an AI model in Bot knowledge for a fuller one)" : ""}`,
-      offeringsMade ? `added ${offeringsMade} offering${offeringsMade === 1 ? "" : "s"} (review them in Offerings)` : "",
+      keepEdits ? "kept your edited profile" : `${oldProfile ? "updated" : "built"} your business profile${method === "rules" ? " (basic reading — connect an AI model in Settings → Bot knowledge for a fuller one)" : ""}`,
+      offeringsMade ? `added ${offeringsMade} offering${offeringsMade === 1 ? "" : "s"} (review them in Settings → Business profile)` : "",
       searchesMade ? `set up ${searchesMade} organisation search${searchesMade === 1 ? "" : "es"}` : "",
+      offeringsMade ? "buying-intent searches start with the next scan" : "",
     ].filter(Boolean).join(", ");
     return {
       summary: `Read ${crawl.pages.length} page${crawl.pages.length === 1 ? "" : "s"} of ${host} and ${did}`,
-      waiting: needsCities ? "Add the cities you sell in (Get started, step 3) so organisations can be searched for." : null,
+      waiting: null,
       pages: crawl.pages.length, method, ai_problem: aiProblem, offerings_added: offeringsMade, searches_added: searchesMade,
       page_problems: crawl.errors.length,
     };

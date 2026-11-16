@@ -1,5 +1,8 @@
 # PlinkMind Sales
 
+> **Latest update:** see [UPDATE-BATCH6.md](UPDATE-BATCH6.md) — buyer-intent discovery (no city needed, matches saved before a contact is known), the six-item menu with everything else under Settings, and the schedule-secret fix. Page names below from before this update map to their new places in that file.
+
+
 **PlinkMind's sales & marketing app.** It finds people who need what PlinkMind sells, contacts them, talks with them through a chatbot, books calls and tracks every deal until it's won.
 
 **Latest update:** [`UPDATE-BATCH5.md`](UPDATE-BATCH5.md) — many customers in one app (organisations), the six AI agents with a real task queue, and website intelligence.

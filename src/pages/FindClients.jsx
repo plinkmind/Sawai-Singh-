@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Building2, Plus, Play, Pause, Trash2, Search, ShieldCheck, ExternalLink, KeyRound, Bot, Upload, Users } from 'lucide-react';
+import { Building2, Plus, Trash2, Search, ShieldCheck, ExternalLink, KeyRound, Bot, Upload, Users, ChevronDown } from 'lucide-react';
 import { supabase, timeAgo } from '../lib/supabase';
 import { invokeFn } from '../components/AutopilotSettings';
 import { SecretField } from '../components/ChannelsSettings';
 
-import { ideasFor } from '../finder/setupPlan';
+import { ideasFor, onOpenStreetMap } from '../finder/setupPlan';
 import { useTeam } from '../lib/team';
 
 const STATUS = {
@@ -31,7 +31,8 @@ const TITLE_IDEAS = ['Principal', 'Director', 'Administrator', 'Chairman', 'Head
 
 export const providerName = (p) => PROVIDERS.find((x) => x.value === p)?.label.split(' — ')[0] ?? 'Google Maps';
 
-const empty = { provider: 'osm', query: '', titles: '', keywords: '', city: '', offering_id: '', max_results: 20, every_days: 7, auto_email: true, active: true };
+// 'auto' = the app picks: the free map when it can list this kind of organisation, else Google Maps through your key
+const empty = { provider: 'auto', query: '', titles: '', keywords: '', city: '', offering_id: '', max_results: 20, every_days: 7, auto_email: true, active: true };
 
 // simple CSV reader (quoted cells, commas, new lines)
 function parseCsv(text) {
@@ -96,10 +97,16 @@ export default function FindClients() {
     setError('');
     const apollo = form.provider === 'apollo';
     if (!apollo && !form.query.trim()) return setError('Write what kind of organisation to find, e.g. CBSE schools.');
+    if (!apollo && !form.city.trim()) return setError('Write where to look: a city or a state, e.g. Jaipur.');
+    let provider = form.provider;
+    if (provider === 'auto') {
+      provider = onOpenStreetMap(form.query) ? 'osm' : has.serper_key ? 'serper' : has.google_places_key ? 'google' : '';
+      if (!provider) return setError(`The free map can't list "${form.query.trim()}". Try a kind it knows (schools, colleges, hospitals, hotels, builders, architects, factories, government offices…), or save a Serper key under Keys below to search Google Maps for anything.`);
+    }
     if (apollo && !form.titles.trim()) return setError('Write the job titles to find, e.g. Principal, Director.');
     const { data, error: err } = await supabase.from('prospect_searches')
       .insert({
-        ...form, query: form.query.trim() || null, titles: form.titles.trim() || null, keywords: form.keywords.trim() || null,
+        ...form, provider, query: form.query.trim() || null, titles: form.titles.trim() || null, keywords: form.keywords.trim() || null,
         city: form.city.trim() || null, offering_id: form.offering_id || null,
       }).select().single();
     if (err) return setError(err.message);
@@ -133,23 +140,24 @@ export default function FindClients() {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1><Building2 size={22} className="inline-icon" /> Find clients</h1>
+          <h1><Building2 size={22} className="inline-icon" /> Organisation searches</h1>
           <p className="muted">
-            Finds real organisations (e.g. CBSE schools in Jaipur) on OpenStreetMap, Google Maps or Apollo, reads each one&apos;s own website for its official
-            email and phone, and checks the email really works. Only organisations with an email or phone are saved. Autopilot then introduces PlinkMind to the verified ones and books calls.
+            Optional. Lists real organisations of one kind in one place (e.g. schools in Jaipur), reads each one&apos;s own website for its official
+            email and phone, and checks the email works. Buyers who are asking right now come from <Link className="link" to="/automation">Discovery sources</Link>.
           </p>
         </div>
       </div>
       {error && <div className="error">{error}</div>}
 
       <form className="card" onSubmit={add}>
-        <h2 className="card-title"><Search size={16} className="inline-icon" /> New search</h2>
-        <div className="form-grid">
-          <label className="field" style={{ gridColumn: '1 / -1' }}><span>Where to look</span>
-            <select value={form.provider} onChange={(e) => setForm((f) => ({ ...f, provider: e.target.value }))}>
-              {PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-            </select>
-            <small className="muted">{PROVIDERS.find((p) => p.value === form.provider)?.help}</small>
+        <h2 className="card-title"><Search size={16} className="inline-icon" /> Add a list</h2>
+        <p className="small muted" style={{ marginTop: -6 }}>Optional. Lists real organisations of one kind in one place, reads each one&apos;s own website for its official email and phone, and checks the email works.</p>
+        <div className="list-form">
+          <label className="field"><span>Who</span>
+            <input value={form.query} placeholder="e.g. CBSE schools" onChange={(e) => setForm((f) => ({ ...f, query: e.target.value, keywords: f.provider === 'apollo' ? e.target.value : f.keywords }))} />
+          </label>
+          <label className="field"><span>Where</span>
+            <input value={form.city} placeholder="City or state, e.g. Jaipur" onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))} />
           </label>
           <label className="field"><span>For which offering</span>
             <select value={form.offering_id} onChange={(e) => setForm((f) => ({ ...f, offering_id: e.target.value }))}>
@@ -157,11 +165,24 @@ export default function FindClients() {
               {offerings.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
             </select>
           </label>
-          <label className="field"><span>City or state</span>
-            <input value={form.city} placeholder="e.g. Jaipur" onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))} />
-          </label>
-          {form.provider === 'apollo' && (
-            <>
+          <button className="btn primary" disabled={!!busy}><Plus size={16} /> Add and search</button>
+        </div>
+        <div className="chips" style={{ marginTop: 2 }}>
+          {ideasFor(offering?.category ?? offering?.name ?? '').map((q) => (
+            <button type="button" key={q} className={`chip ${form.query === q ? 'on' : ''}`} onClick={() => setForm((f) => ({ ...f, query: q }))}>{q}</button>
+          ))}
+        </div>
+        <details className="src-more">
+          <summary><ChevronDown size={14} className="fold-arrow" /> More options</summary>
+          <div className="form-grid" style={{ marginTop: 10 }}>
+            <label className="field" style={{ gridColumn: '1 / -1' }}><span>Where to look</span>
+              <select value={form.provider} onChange={(e) => setForm((f) => ({ ...f, provider: e.target.value }))}>
+                <option value="auto">Automatic — the free map when it can, else Google Maps with your key</option>
+                {PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+              </select>
+              <small className="muted">{PROVIDERS.find((p) => p.value === form.provider)?.help}</small>
+            </label>
+            {form.provider === 'apollo' && (
               <label className="field" style={{ gridColumn: '1 / -1' }}><span>Job titles (comma between)</span>
                 <input value={form.titles} placeholder="e.g. Principal, Director" onChange={(e) => setForm((f) => ({ ...f, titles: e.target.value }))} />
                 <div className="chips" style={{ marginTop: 6 }}>
@@ -170,34 +191,23 @@ export default function FindClients() {
                   ))}
                 </div>
               </label>
-            </>
-          )}
-          <label className="field" style={{ gridColumn: '1 / -1' }}><span>{form.provider === 'apollo' ? 'Kind of organisation (keywords)' : 'Which organisations'}</span>
-            <input value={form.query} placeholder="e.g. CBSE schools" onChange={(e) => setForm((f) => ({ ...f, query: e.target.value, keywords: f.provider === 'apollo' ? e.target.value : f.keywords }))} />
-            <div className="chips" style={{ marginTop: 6 }}>
-              {ideasFor(offering?.category ?? offering?.name ?? '').map((q) => (
-                <button type="button" key={q} className={`chip ${form.query === q ? 'on' : ''}`} onClick={() => setForm((f) => ({ ...f, query: q }))}>{q}</button>
-              ))}
-            </div>
-          </label>
-          <label className="field"><span>How many per search</span>
-            <select value={form.max_results} onChange={(e) => setForm((f) => ({ ...f, max_results: Number(e.target.value) }))}>
-              <option value={20}>20</option><option value={40}>40</option><option value={60}>60</option>
-            </select>
-          </label>
-          <label className="field"><span>Search again for new ones every</span>
-            <select value={form.every_days} onChange={(e) => setForm((f) => ({ ...f, every_days: Number(e.target.value) }))}>
-              <option value={7}>week</option><option value={14}>2 weeks</option><option value={30}>month</option>
-            </select>
-          </label>
-          <label className="check" style={{ gridColumn: '1 / -1' }}>
-            <input type="checkbox" checked={form.auto_email} onChange={(e) => setForm((f) => ({ ...f, auto_email: e.target.checked }))} />
-            <span><Bot size={14} className="inline-icon" /> Autopilot emails the verified ones by itself (introduction email, one follow-up, then Waste if no reply)</span>
-          </label>
-        </div>
-        <div className="row-end">
-          <button className="btn primary" disabled={!!busy}><Plus size={16} /> Save & search now</button>
-        </div>
+            )}
+            <label className="field"><span>How many per search</span>
+              <select value={form.max_results} onChange={(e) => setForm((f) => ({ ...f, max_results: Number(e.target.value) }))}>
+                <option value={20}>20</option><option value={40}>40</option><option value={60}>60</option>
+              </select>
+            </label>
+            <label className="field"><span>Look again for new ones every</span>
+              <select value={form.every_days} onChange={(e) => setForm((f) => ({ ...f, every_days: Number(e.target.value) }))}>
+                <option value={7}>week</option><option value={14}>2 weeks</option><option value={30}>month</option>
+              </select>
+            </label>
+            <label className="check" style={{ gridColumn: '1 / -1' }}>
+              <input type="checkbox" checked={form.auto_email} onChange={(e) => setForm((f) => ({ ...f, auto_email: e.target.checked }))} />
+              <span><Bot size={14} className="inline-icon" /> Autopilot emails the ones with a checked email (introduction, one follow-up)</span>
+            </label>
+          </div>
+        </details>
       </form>
 
       {result && (
@@ -233,28 +243,24 @@ export default function FindClients() {
       )}
 
       <div className="card">
-        <h2 className="card-title">Your searches</h2>
-        {searches.length === 0 ? <p className="small muted">No searches yet. Add one above — e.g. Education → Jaipur → CBSE schools.</p> : (
-          <div className="search-list">
+        <h2 className="card-title">Your lists</h2>
+        {searches.length === 0 ? <p className="small muted">None yet. Add one above, e.g. CBSE schools in Jaipur.</p> : (
+          <div className="src-list">
             {searches.map((s) => (
-              <div key={s.id} className={`search-row ${s.active ? '' : 'paused'}`}>
-                <div>
-                  <span className="tag muted-tag">{providerName(s.provider)}</span>{' '}{s.auto && <span className="tag muted-tag" title="Created by Get started">Auto</span>}{' '}
-                  <b>{s.provider === 'apollo' ? s.titles : s.query}</b>{s.provider === 'apollo' && s.query ? ` at ${s.query}` : ''}{s.city ? ` in ${s.city}` : ''}
-                  <div className="small muted">
-                    {offerings.find((o) => o.id === s.offering_id)?.name ?? 'No offering'} · up to {s.max_results} · every {s.every_days} days ·
-                    {s.auto_email ? ' Autopilot emails verified' : ' you contact them'}
-                  </div>
-                  <div className={`small ${s.last_error ? 'danger-text' : 'muted'}`}>
-                    {s.last_error ? `Problem: ${s.last_error}` : s.last_run_at ? `Last search ${timeAgo(s.last_run_at)} · ${s.last_found ?? 0} new organisations` : 'Not searched yet'}
-                  </div>
+              <div key={s.id} className={`src-row ${s.active ? 'on' : ''}`}>
+                <div className="src-main">
+                  <b>{s.provider === 'apollo' ? s.titles : s.query}{s.provider === 'apollo' && s.query ? ` at ${s.query}` : ''}{s.city ? ` in ${s.city}` : ''}</b>
+                  <span className="small muted">
+                    {offerings.find((o) => o.id === s.offering_id)?.name ?? 'No offering'} · {providerName(s.provider)} · every {s.every_days} days{s.auto ? ' · from your Business profile' : ''}
+                  </span>
+                  <span className={`small ${s.last_error ? 'danger-text' : 'muted'}`}>
+                    {s.last_error ? `Problem: ${s.last_error}` : s.last_run_at ? `Last search ${timeAgo(s.last_run_at)} · ${s.last_found ?? 0} new` : 'Not searched yet'}
+                  </span>
                 </div>
-                <div className="row">
-                  <button className="btn sm" onClick={() => run(s)} disabled={!!busy}><Search size={14} /> {busy === s.id ? 'Searching…' : 'Search now'}</button>
-                  <button className="icon-btn" title={s.auto_email ? 'Stop Autopilot emails for this search' : 'Let Autopilot email the verified ones'} onClick={() => update(s, { auto_email: !s.auto_email })}><Bot size={15} className={s.auto_email ? 'green-text' : 'muted'} /></button>
-                  <button className="icon-btn" title={s.active ? 'Pause' : 'Resume'} onClick={() => update(s, { active: !s.active })}>{s.active ? <Pause size={15} /> : <Play size={15} />}</button>
-                  <button className="icon-btn" title="Delete" onClick={() => remove(s)}><Trash2 size={15} /></button>
-                </div>
+                <button className="btn sm" onClick={() => run(s)} disabled={!!busy}><Search size={14} /> {busy === s.id ? 'Searching…' : 'Search now'}</button>
+                <button className="icon-btn" title={s.auto_email ? 'Autopilot emails these: click to stop' : 'Let Autopilot email the checked ones'} aria-pressed={!!s.auto_email} onClick={() => update(s, { auto_email: !s.auto_email })}><Bot size={15} className={s.auto_email ? 'accent-text' : 'muted'} /></button>
+                <button className="icon-btn" title="Delete" onClick={() => remove(s)}><Trash2 size={15} /></button>
+                <label className="switch" title={s.active ? 'Turn off' : 'Turn on'}><input type="checkbox" checked={s.active} onChange={() => update(s, { active: !s.active })} aria-label={`${s.query || s.titles} ${s.city || ''}`} /></label>
               </div>
             ))}
           </div>
@@ -263,8 +269,8 @@ export default function FindClients() {
 
       <ImportList offerings={offerings} />
 
-      {isAdmin && (<div className="card">
-        <h2 className="card-title"><KeyRound size={16} className="inline-icon" /> Keys</h2>
+      {isAdmin && (<details className="card fold-card">
+        <summary><KeyRound size={16} /> Keys <span className="small muted">optional: Google Maps through Serper, Apollo, Hunter</span><ChevronDown size={16} className="fold-arrow" /></summary>
         <div className="form-grid">
           <SecretField name="serper_key" label="Serper API key (free, no card)" has={has.serper_key} placeholder="From serper.dev → API key" onSaved={load} />
           <SecretField name="google_places_key" label="Google Places API key" has={has.google_places_key} placeholder="AIza…" onSaved={load} />
@@ -289,7 +295,7 @@ export default function FindClients() {
           Setup steps: <b>SETUP-CLIENT-FINDER.md</b>. Google Maps is only used to find organisations; per Google&apos;s terms the app keeps only the place ID,
           and everything else comes from the organisation&apos;s own website. <a className="link" href="https://developers.google.com/maps/billing-and-pricing/pricing" target="_blank" rel="noreferrer">Google pricing <ExternalLink size={11} className="inline-icon" /></a>
         </p>
-      </div>)}
+      </details>)}
     </div>
   );
 }
@@ -322,9 +328,9 @@ function ImportList({ offerings }) {
   };
   const withEmail = rows.filter((r) => r.email).length;
   return (
-    <div className="card">
-      <h2 className="card-title"><Users size={16} className="inline-icon" /> Import a list (CSV)</h2>
-      <p className="small muted" style={{ marginTop: -6 }}>
+    <details className="card fold-card">
+      <summary><Users size={16} /> Import a list you already have (CSV) <ChevronDown size={16} className="fold-arrow" /></summary>
+      <p className="small muted">
         Lists you already have: leads you saved from LinkedIn Sales Navigator, event or expo attendees, an Apollo export, a directory you bought.
         Columns like <b>Name, Company, Email, Website, Title, Phone, City</b> are recognised. Every email is checked; rows without an email get one from their website.
       </p>
@@ -351,6 +357,6 @@ function ImportList({ offerings }) {
         {msg && <span className="small muted">{msg}</span>}
         <button className="btn primary" onClick={go} disabled={busy || !rows.length}><Upload size={15} /> {busy ? 'Importing…' : `Import ${rows.length || ''}`}</button>
       </div>
-    </div>
+    </details>
   );
 }

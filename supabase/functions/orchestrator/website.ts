@@ -14,7 +14,31 @@ import { aiChat, type AIConfig, parseJsonLoose } from "./ai.ts";
 export const BOT_NAME = "PlinkMindBot";
 const UA = `Mozilla/5.0 (compatible; ${BOT_NAME}/1.0; website analysis requested by the site owner)`;
 const MAX_PAGES = 12;
-const MAX_BYTES = 1_500_000;
+// A page larger than this is not refused: its first part is read (the text that
+// matters is near the top; the rest is usually inlined images, styles or scripts).
+const MAX_BYTES = 5_000_000;
+
+async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+  const reader = res.body?.getReader();
+  if (!reader) return new Uint8Array(await res.arrayBuffer()).slice(0, max);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (total < max) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  if (total >= max) await reader.cancel().catch(() => {});
+  const out = new Uint8Array(Math.min(total, max));
+  let at = 0;
+  for (const c of chunks) {
+    if (at >= out.length) break;
+    out.set(c.subarray(0, out.length - at), at);
+    at += c.byteLength;
+  }
+  return out;
+}
 
 // ───────────── safe addresses ─────────────
 const PRIVATE_HOST = /^(localhost|.*\.local|.*\.localhost|.*\.internal|.*\.lan|.*\.home|.*\.corp)$/i;
@@ -103,8 +127,7 @@ async function fetchText(fetcher: Fetcher, url: string, accept: string): Promise
       throw new Error(`answered ${res.status}`);
     }
     const type = res.headers.get("content-type") ?? "";
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.byteLength > MAX_BYTES) throw new Error("page is too large");
+    const buf = await readCapped(res, MAX_BYTES);
     return { text: new TextDecoder().decode(buf), finalUrl: current.href, type };
   }
   throw new Error("too many redirects");
@@ -122,7 +145,7 @@ export const cleanText = (s: string) =>
     .trim();
 
 const stripNoise = (html: string) =>
-  html.replace(/<!--[\s\S]*?-->/g, " ").replace(/<(script|style|noscript|svg|iframe|template)\b[\s\S]*?<\/\1>/gi, " ");
+  html.replace(/data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "").replace(/<!--[\s\S]*?-->/g, " ").replace(/<(script|style|noscript|svg|iframe|template)\b[\s\S]*?<\/\1>/gi, " ");
 
 export type PageKind = "home" | "about" | "services" | "products" | "pricing" | "cases" | "industries" | "faq" | "contact" | "other";
 const KINDS: [PageKind, RegExp][] = [
@@ -516,11 +539,20 @@ export type Plan = {
   offerings: { name: string; category: string | null; description: string | null; target_customers: string | null; keywords: string | null; link: string | null; active: boolean }[];
   searches: { provider: string; query: string; city: string; max_results: number; every_days: number; auto_email: boolean; active: boolean; auto: boolean }[];
   skipped_customers: string[];   // customer kinds the free search can't list
-  needs_cities: boolean;
+  needs_cities: boolean;         // always false now: kept so older callers still read it
+  market: { scope: "local" | "country"; country: string | null };   // where the website says the company sells
 };
+
+// a country named on the website (in its address or "areas served")
+const COUNTRY_NAMES = /^(india|united states( of america)?|usa|united kingdom|uk|canada|australia|united arab emirates|uae|saudi arabia|singapore|south africa|germany|france|nepal|bangladesh|sri lanka|qatar|oman|kuwait|bahrain)$/i;
 
 // What to set up from the profile. Only fills gaps: an organisation that already
 // has offerings or searches keeps exactly what it has.
+//
+// Discovery no longer depends on a city. The buying-intent searches (tenders, RFPs,
+// "looking for…") are built from the offerings alone and start as soon as offerings
+// exist. Cities only add the optional organisation lists (OpenStreetMap), so a website
+// that names no city is not a reason to wait.
 export function planFromProfile(p: Profile, existing: { offerings: number; searches: number; cities: string[] }, siteUrl: string): Plan {
   const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3));
   const offerings = existing.offerings > 0 ? [] : [...p.services, ...p.products].slice(0, 8).map((it) => {
@@ -551,7 +583,8 @@ export function planFromProfile(p: Profile, existing: { offerings: number; searc
     offerings,
     searches: searches.slice(0, 12),
     skipped_customers: p.ideal_customers.filter((c) => !onOpenStreetMap(c)),
-    needs_cities: existing.searches === 0 && listable.length > 0 && cities.length === 0,
+    needs_cities: false,
+    market: { scope: cities.length ? "local" : "country", country: p.regions.find((r) => COUNTRY_NAMES.test(r.trim())) ?? null },
   };
 }
 

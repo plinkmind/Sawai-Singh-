@@ -2,28 +2,36 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { supabase, SUPABASE_URL } from './lib/supabase';
 import Layout from './components/Layout';
+import Redirect from './components/Redirect';
 import Login from './pages/Login';
 import { AdminOnly, TeamProvider } from './lib/team';
 
 // Each page is loaded only when it's opened, so the public chat widget and
 // landing pages stay small and fast for website visitors.
-const GetStarted = lazy(() => import('./pages/GetStarted'));
+//
+// The app has six places (see NAV in components/Layout.jsx):
+//   Dashboard · Opportunities · Leads · AI Conversations · Meetings · Automation · Settings
+// Automation holds sources, organisation lists and the agents (pages/Automation.jsx).
+// Everything else lives inside Settings (see SECTIONS in pages/Settings.jsx).
 const Dashboard = lazy(() => import('./pages/Dashboard'));
-const Insights = lazy(() => import('./pages/Insights'));
 const Opportunities = lazy(() => import('./pages/Opportunities'));
-const FindClients = lazy(() => import('./pages/FindClients'));
-const Sources = lazy(() => import('./pages/Sources'));
-const Outreach = lazy(() => import('./pages/Outreach'));
-const Inbox = lazy(() => import('./pages/Inbox'));
-const Calls = lazy(() => import('./pages/Calls'));
 const Leads = lazy(() => import('./pages/Leads'));
+const Conversations = lazy(() => import('./pages/Conversations'));
+const Calls = lazy(() => import('./pages/Calls'));
+const Automation = lazy(() => import('./pages/Automation'));
+const Settings = lazy(() => import('./pages/Settings'));
+// inside Settings
+const BusinessProfile = lazy(() => import('./pages/BusinessProfile'));
 const Offerings = lazy(() => import('./pages/Offerings'));
-const Events = lazy(() => import('./pages/Events'));
 const Knowledge = lazy(() => import('./pages/Knowledge'));
-const WidgetSetup = lazy(() => import('./pages/WidgetSetup'));
-const Team = lazy(() => import('./pages/Team'));
-const EmailPerformance = lazy(() => import('./pages/EmailPerformance'));
 const Agents = lazy(() => import('./pages/Agents'));
+const Sources = lazy(() => import('./pages/Sources'));
+const FindClients = lazy(() => import('./pages/FindClients'));
+const Insights = lazy(() => import('./pages/Insights'));
+const EmailPerformance = lazy(() => import('./pages/EmailPerformance'));
+const Team = lazy(() => import('./pages/Team'));
+const WidgetSetup = lazy(() => import('./pages/WidgetSetup'));
+// full-page tools, opened from a lead or a bookmark
 const SavePost = lazy(() => import('./pages/SavePost'));
 const Proposal = lazy(() => import('./pages/Proposal'));
 // public pages (no login)
@@ -32,6 +40,24 @@ const SchoolsLanding = lazy(() => import('./marketing/SchoolsLanding'));
 const VrLabArticle = lazy(() => import('./marketing/VrLabArticle'));
 
 const PageLoading = () => <div className="center-screen muted">Loading…</div>;
+
+// where the pages of the old menu went
+const MOVED = {
+  inbox: '/conversations',
+  outreach: '/conversations?tab=outreach',
+  calls: '/meetings',
+  setup: '/settings',
+  agents: '/automation/agents',
+  offerings: '/settings/offerings',
+  knowledge: '/settings/knowledge',
+  sources: '/automation',
+  'find-clients': '/automation/lists',
+  insights: '/settings/insights',
+  'email-performance': '/settings/email-performance',
+  team: '/settings/team',
+  widget: '/settings/widget',
+  events: '/settings',
+};
 
 export default function App() {
   const [session, setSession] = useState(undefined);
@@ -74,22 +100,31 @@ export default function App() {
         <Route path="/proposal/:id" element={<Proposal />} />
         <Route element={<Layout session={session} />}>
           <Route index element={<Dashboard />} />
-          <Route path="inbox" element={<Inbox />} />
-          <Route path="leads" element={<Leads />} />
-          <Route path="outreach" element={<Outreach />} />
-          <Route path="insights" element={<Insights />} />
-          <Route path="email-performance" element={<EmailPerformance />} />
-          <Route path="team" element={<AdminOnly><Team /></AdminOnly>} />
-          <Route path="setup" element={<AdminOnly><GetStarted /></AdminOnly>} />
-          <Route path="agents" element={<Agents />} />
           <Route path="opportunities" element={<Opportunities />} />
-          <Route path="sources" element={<AdminOnly><Sources /></AdminOnly>} />
-          <Route path="find-clients" element={<FindClients />} />
-          <Route path="calls" element={<Calls />} />
-          <Route path="offerings" element={<AdminOnly><Offerings /></AdminOnly>} />
-          <Route path="events" element={<AdminOnly><Events /></AdminOnly>} />
-          <Route path="knowledge" element={<AdminOnly><Knowledge /></AdminOnly>} />
-          <Route path="widget" element={<AdminOnly><WidgetSetup /></AdminOnly>} />
+          <Route path="leads" element={<Leads />} />
+          <Route path="conversations" element={<Conversations />} />
+          <Route path="meetings" element={<Calls />} />
+          <Route path="automation" element={<Automation />}>
+            <Route index element={<AdminOnly><Sources /></AdminOnly>} />
+            <Route path="lists" element={<FindClients />} />
+            <Route path="agents" element={<Agents />} />
+            <Route path="*" element={<Navigate to="/automation" replace />} />
+          </Route>
+          <Route path="settings" element={<Settings />}>
+            <Route index element={<AdminOnly><BusinessProfile /></AdminOnly>} />
+            <Route path="offerings" element={<AdminOnly><Offerings /></AdminOnly>} />
+            <Route path="knowledge" element={<AdminOnly><Knowledge /></AdminOnly>} />
+            {/* moved to Automation: older links keep working */}
+            <Route path="agents" element={<Redirect to="/automation/agents" />} />
+            <Route path="sources" element={<Redirect to="/automation" />} />
+            <Route path="find-clients" element={<Redirect to="/automation/lists" />} />
+            <Route path="insights" element={<Insights />} />
+            <Route path="email-performance" element={<EmailPerformance />} />
+            <Route path="team" element={<AdminOnly><Team /></AdminOnly>} />
+            <Route path="widget" element={<AdminOnly><WidgetSetup /></AdminOnly>} />
+            <Route path="*" element={<Navigate to="/settings" replace />} />
+          </Route>
+          {Object.entries(MOVED).map(([from, to]) => <Route key={from} path={from} element={<Redirect to={to} />} />)}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
         </>

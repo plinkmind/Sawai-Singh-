@@ -29,7 +29,8 @@ const COMPANY_FIELDS = [
   { key: 'contact_phone', label: 'Contact phone (shown to clients)' },
   { key: 'contact_email', label: 'Contact email (shown to clients)', type: 'email' },
   { key: 'about', label: 'About the company', type: 'textarea', rows: 4, help: 'Two or three sentences. The bot uses it to introduce you.' },
-  { key: 'require_contact', label: 'Only keep opportunities and organisations that have an email or a phone number', type: 'checkbox' },
+  { key: 'require_contact', label: 'Organisation lists: skip organisations that have no email or phone number', type: 'checkbox',
+    help: 'Tenders and requests to buy are always kept; their contact is looked up afterwards.' },
 ];
 
 const CHATBOT_FIELDS = [
@@ -111,7 +112,7 @@ export default function Knowledge() {
       <div className="page-head">
         <div>
           <h1>Bot knowledge</h1>
-          <p className="muted">What the chatbot and the Autopilot know about you, and how they behave. First time? Use <Link className="link" to="/setup">Get started</Link>.</p>
+          <p className="muted">What the chatbot and the Autopilot know about you, and how they behave. First time? Start with the <Link className="link" to="/settings">Business profile</Link>.</p>
         </div>
       </div>
 

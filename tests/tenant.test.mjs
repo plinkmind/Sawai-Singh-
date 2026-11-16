@@ -115,6 +115,6 @@ test('every table the functions use is classified, and every table with org_id i
   }
   const unknown = [...used].filter((t) => !TENANT_TABLES.has(t) && !GLOBAL_TABLES.has(t));
   assert.deepEqual(unknown, []);
-  const sql = ['022_organizations.sql', '023_agents.sql'].map((f) => readFileSync(new URL(`../supabase/migrations/${f}`, import.meta.url), 'utf8')).join('\n');
-  for (const t of TENANT_TABLES) assert.ok(new RegExp(`'${t}'|create table if not exists ${t} `).test(sql), `${t} is not given an org_id in 022/023`);
+  const sql = ['022_organizations.sql', '023_agents.sql', '026_manager_assistant.sql'].map((f) => readFileSync(new URL(`../supabase/migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+  for (const t of TENANT_TABLES) assert.ok(new RegExp(`'${t}'|create table if not exists ${t} `).test(sql), `${t} is not given an org_id in 022/023/026`);
 });
