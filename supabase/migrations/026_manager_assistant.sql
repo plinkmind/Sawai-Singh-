@@ -11,8 +11,9 @@
 
 -- ───────────── the two agents ─────────────
 alter table agents drop constraint if exists agents_kind_check;
+-- (also allows the agents added by later files, so running this file again never breaks them)
 alter table agents add constraint agents_kind_check
-  check (kind in ('orchestrator', 'web_scout', 'opportunity_finder', 'lead_qualifier', 'sales_rep', 'meeting_scheduler', 'sales_manager', 'assistant'));
+  check (kind in ('orchestrator', 'web_scout', 'opportunity_finder', 'lead_qualifier', 'sales_rep', 'meeting_scheduler', 'sales_manager', 'assistant', 'health_monitor'));
 
 create or replace function agent_for_task(p_kind text) returns text language sql immutable as $$
   select case p_kind

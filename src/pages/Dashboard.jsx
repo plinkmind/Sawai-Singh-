@@ -314,7 +314,9 @@ export default function Dashboard() {
               : 'Discover new clients, engage prospects and grow your business — automatically!'}</p>
             {needsSetup && isAdmin
               ? <Link to="/settings" className="btn primary hero-btn"><Rocket size={17} /> Set up in 2 steps <ArrowRight size={16} /></Link>
-              : <Link to="/automation/agents" className="btn primary hero-btn"><Play size={16} fill="currentColor" /> View Live Activity <ArrowRight size={16} /></Link>}
+              : isAdmin
+                ? <Link to="/automation/agents" className="btn primary hero-btn"><Play size={16} fill="currentColor" /> View Live Activity <ArrowRight size={16} /></Link>
+                : <Link to="/opportunities" className="btn primary hero-btn"><Play size={16} fill="currentColor" /> View Opportunities <ArrowRight size={16} /></Link>}
           </div>
           <Robot />
         </section>
@@ -333,7 +335,7 @@ export default function Dashboard() {
               ? <span className="as-pill">Last active: {lastActive ? timeAgo(lastActive) : 'not yet'}</span>
               : isAdmin && !needsSetup && <button className="as-start" onClick={start} disabled={busy}>{busy ? <Loader2 size={15} className="spin" /> : <Play size={15} fill="currentColor" />} {state === 'paused' ? 'Resume' : 'Start automation'}</button>}
           </div>
-          {problem && <Link to="/automation/agents" className="as-warn"><AlertTriangle size={13} /> {AGENTS.find((a) => a.kind === problem.kind)?.name}: needs attention</Link>}
+          {problem && isAdmin && <Link to="/automation/agents" className="as-warn"><AlertTriangle size={13} /> {AGENTS.find((a) => a.kind === problem.kind)?.name}: needs attention</Link>}
         </section>
       </div>
 
@@ -401,7 +403,7 @@ export default function Dashboard() {
                 })}
               </ul>
             )}
-          <Link to="/automation/agents" className="link small">All agents and activity <ArrowRight size={13} /></Link>
+          {isAdmin && <Link to="/automation/agents" className="link small">All agents and activity <ArrowRight size={13} /></Link>}
         </section>
       </div>
 

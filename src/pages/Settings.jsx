@@ -2,7 +2,7 @@
 // Daily work is in the main menu, sources and agents in Automation; the rest lives here.
 import { Suspense } from 'react';
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Building2, Boxes, BookOpen, TrendingUp, MailCheck, Users, Code2 } from 'lucide-react';
+import { Building2, Boxes, BookOpen, TrendingUp, MailCheck, Users, Code2, Trash2 } from 'lucide-react';
 import { useTeam } from '../lib/team';
 
 // Add a settings page here and in App.jsx. admin: true → only admins see it.
@@ -15,6 +15,9 @@ export const SECTIONS = [
   { group: 'Reports', items: [
     { to: '/settings/insights', label: 'Insights', icon: TrendingUp },
     { to: '/settings/email-performance', label: 'Email performance', icon: MailCheck },
+  ] },
+  { group: 'Data', items: [
+    { to: '/settings/data', label: 'Clear data', icon: Trash2, admin: true, hint: 'Delete leads, opportunities, chats… and start fresh' },
   ] },
   { group: 'Optional', items: [
     { to: '/settings/team', label: 'Team', icon: Users, admin: true },

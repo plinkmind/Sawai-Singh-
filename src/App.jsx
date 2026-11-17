@@ -31,6 +31,7 @@ const Insights = lazy(() => import('./pages/Insights'));
 const EmailPerformance = lazy(() => import('./pages/EmailPerformance'));
 const Team = lazy(() => import('./pages/Team'));
 const WidgetSetup = lazy(() => import('./pages/WidgetSetup'));
+const ClearData = lazy(() => import('./pages/ClearData'));
 // full-page tools, opened from a lead or a bookmark
 const SavePost = lazy(() => import('./pages/SavePost'));
 const Proposal = lazy(() => import('./pages/Proposal'));
@@ -104,8 +105,9 @@ export default function App() {
           <Route path="leads" element={<Leads />} />
           <Route path="conversations" element={<Conversations />} />
           <Route path="meetings" element={<Calls />} />
-          <Route path="automation" element={<Automation />}>
-            <Route index element={<AdminOnly><Sources /></AdminOnly>} />
+          {/* Automation is for admins only: team members don't see it in the menu, and can't open it */}
+          <Route path="automation" element={<AdminOnly><Automation /></AdminOnly>}>
+            <Route index element={<Sources />} />
             <Route path="lists" element={<FindClients />} />
             <Route path="agents" element={<Agents />} />
             <Route path="*" element={<Navigate to="/automation" replace />} />
@@ -122,6 +124,7 @@ export default function App() {
             <Route path="email-performance" element={<EmailPerformance />} />
             <Route path="team" element={<AdminOnly><Team /></AdminOnly>} />
             <Route path="widget" element={<AdminOnly><WidgetSetup /></AdminOnly>} />
+            <Route path="data" element={<AdminOnly><ClearData /></AdminOnly>} />
             <Route path="*" element={<Navigate to="/settings" replace />} />
           </Route>
           {Object.entries(MOVED).map(([from, to]) => <Route key={from} path={from} element={<Redirect to={to} />} />)}

@@ -37,12 +37,12 @@ test('existing data moves into the first organisation, nothing is lost', async (
   assert.equal((await one(db, 'select agents_state from organizations where is_default')).agents_state, 'running');
 });
 
-test('a new sign-up gets its own organisation, settings and eight agents; and starts stopped', async () => {
+test('a new sign-up gets its own organisation, settings and nine agents; and starts stopped', async () => {
   const o = await one(db, 'select name, agents_state from organizations where id = $1', [org2]);
   assert.deepEqual(o, { name: 'Acme Drones', agents_state: 'stopped' });
   assert.equal((await one(db, 'select role from team_members where user_id = $1', [acme])).role, 'admin');
   assert.equal((await one(db, 'select company_name from bot_settings where org_id = $1', [org2])).company_name, 'Acme Drones');
-  assert.equal((await one(db, 'select count(*)::int n from agents where org_id = $1', [org2])).n, 8);
+  assert.equal((await one(db, 'select count(*)::int n from agents where org_id = $1', [org2])).n, 9);
 });
 
 test('one organisation cannot read, change or write into another', async () => {
@@ -96,15 +96,15 @@ test('an invitation only counts for a few minutes', async () => {
 });
 
 test('queue: planned only for running organisations, each task claimed once, one per agent', async () => {
-  assert.equal((await one(db, 'select plan_agent_tasks() n')).n, 8);
+  assert.equal((await one(db, 'select plan_agent_tasks() n')).n, 9);
   assert.equal((await one(db, 'select plan_agent_tasks() n')).n, 0);
   assert.equal((await one(db, 'select count(*)::int n from agent_tasks where org_id = $1', [org2])).n, 0);
   const a = await rows(db, `select id, agent, kind from claim_agent_tasks(10, 'w1')`);
   const b = await rows(db, `select id from claim_agent_tasks(10, 'w2')`);
-  assert.equal(a.length, 8);
+  assert.equal(a.length, 9);
   assert.equal(b.length, 0);
-  assert.equal(new Set(a.map((t) => t.agent)).size, 8);
-  assert.equal((await one(db, `select count(*)::int n from agents where org_id = $1 and status = 'working'`, [org1])).n, 8);
+  assert.equal(new Set(a.map((t) => t.agent)).size, 9);
+  assert.equal((await one(db, `select count(*)::int n from agents where org_id = $1 and status = 'working'`, [org1])).n, 9);
 });
 
 test('queue: success, waiting, retry with back-off, final failure, recovery', async () => {
@@ -156,12 +156,12 @@ test('start, pause, stop: admins only, and they really gate the queue', async ()
   assert.deepEqual((await rows(db, `select kind from claim_agent_tasks(10, 'w', $1)`, [org2])).map((x) => x.kind), ['analyze_website']);
 
   await asUser(db, acme, (q) => q.query(`select set_agents_state('running')`));
-  assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'queued'`, [org2])).n, 7);
+  assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'queued'`, [org2])).n, 8);
   await asUser(db, acme, (q) => q.query(`select set_agents_state('paused')`));
   assert.equal((await rows(db, `select id from claim_agent_tasks(10, 'w', $1)`, [org2])).length, 0, 'paused organisation got work');
   await asUser(db, acme, (q) => q.query(`select set_agents_state('stopped')`));
   assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'queued'`, [org2])).n, 0);
-  assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'cancelled'`, [org2])).n, 7);
+  assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'cancelled'`, [org2])).n, 8);
 });
 
 test('025: old opportunities get a contact status, web searches are allowed, agents run hourly', async () => {

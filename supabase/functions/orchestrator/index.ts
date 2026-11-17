@@ -5,7 +5,7 @@
 //   2. queues each agent's repeating task when it is due (per organisation, only while its agents are running)
 //   3. claims the due tasks and hands each one to the function that does the work:
 //        scan_sources, scout_companies → finder      outreach, qualify_leads → autopilot
-//        reminders, manage, daily_brief → notify     analyze_website → here (website.ts)
+//        reminders, manage, daily_brief, health_check → notify     analyze_website → here (website.ts)
 // Each worker reports the real outcome to the queue. The AI Agents page reads the
 // agents, agent_tasks and agent_activity tables: it shows nothing that didn't happen.
 //
@@ -49,6 +49,7 @@ const WORKER: Record<string, string> = {
   reminders: "notify",
   manage: "notify",
   daily_brief: "notify",
+  health_check: "notify",
   analyze_website: "orchestrator",
 };
 

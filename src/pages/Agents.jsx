@@ -6,6 +6,7 @@ import { useTeam } from '../lib/team';
 import { invokeFn } from '../components/AutopilotSettings';
 import { AGENTS, STATUS, DEFAULT_MINUTES, everyText, stateText } from '../lib/agents';
 import ManagerAssistant from '../components/ManagerAssistant';
+import HealthMonitor from '../components/HealthMonitor';
 
 const rpc = async (name, args) => {
   const { data, error } = await supabase.rpc(name, args);
@@ -90,7 +91,7 @@ export default function Agents() {
       <div className="page-head">
         <div>
           <h1>AI Agents</h1>
-          <p className="muted">Eight agents that find, qualify and contact prospects for you in the background. Everything here is what really happened: no estimates.</p>
+          <p className="muted">Nine agents that find, qualify and contact prospects for you in the background. Everything here is what really happened: no estimates.</p>
         </div>
         {isAdmin && (
           <div className="row">
@@ -103,6 +104,7 @@ export default function Agents() {
       </div>
       {error && <div className="error">{error}</div>}
 
+      <HealthMonitor />
       <ManagerAssistant />
 
       <div className="card">

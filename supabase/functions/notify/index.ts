@@ -1,6 +1,6 @@
 // PlinkMind Sales — email sending (Brevo) and call reminders
 //
-// Deploy:  supabase functions deploy notify --no-verify-jwt   (files: index.ts, briefing.ts, security.ts, tenant.ts, tasks.ts)
+// Deploy:  supabase functions deploy notify --no-verify-jwt   (files: index.ts, briefing.ts, health.ts, security.ts, tenant.ts, tasks.ts)
 // Secrets: BREVO_API_KEY, CRON_SECRET, SITE_URL (your Vercel address, used in alert links)
 //
 // Actions (POST JSON):
@@ -9,13 +9,15 @@
 //   { action: "reminders" }                                                 → cron; calls starting in ≤ 30 min
 //   { action: "daily" }   → cron 9:15 am: leads waiting, next steps due, tenders closing soon, AI lead scores
 //   { action: "brief_now" }  → admin: send the daily summary now (WhatsApp + email)
-//   agent tasks: reminders (Meeting Scheduler), manage (Sales Manager), daily_brief (Assistant)
+//   { action: "health_now" } → admin: run the Health Monitor now
+//   agent tasks: reminders (Meeting Scheduler), manage (Sales Manager), daily_brief (Assistant), health_check (Health Monitor)
 //   { action: "weekly" }  → cron Monday 9 am (or "Send report now"): weekly report email + CSV backup of leads
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, withCors } from "./security.ts";
 import { requireOrgId, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { runAgentTask, type TaskHandler } from "./tasks.ts";
+import { type Finding, healthCheck, healthScore, type Snapshot } from "./health.ts";
 import { briefDue, briefText, type DayStats, istClock, managerItems, oneLine, type PipelineData, scoreAdvice, sourceVerdicts, waNumber } from "./briefing.ts";
 
 const DAY = 86400000;
@@ -472,6 +474,92 @@ async function dailyBrief(force = false) {
   return { sent: true as const, whatsapp, emailed, text };
 }
 
+// ───────────── Health Monitor: checks the app and fixes what is safe to fix ─────────────
+async function healthSnapshot(now: number): Promise<Snapshot> {
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const [org, s, offerings, agents, stuck, finished, website, humans, chatErr, calls, expired, leads] = await Promise.all([
+    plain.from("organizations").select("agents_state").eq("id", requireOrgId()).maybeSingle(),
+    getSettings(),
+    db.from("offerings").select("id", { count: "exact", head: true }).eq("active", true),
+    db.from("agents").select("kind, status, last_error, last_error_at, last_activity_at, paused"),
+    db.from("agent_tasks").select("id", { count: "exact", head: true }).eq("status", "running").lt("locked_at", ago(20 * 60000)),
+    db.from("agent_tasks").select("finished_at").in("status", ["done", "failed"]).not("finished_at", "is", null).order("finished_at", { ascending: false }).limit(1).maybeSingle(),
+    db.from("websites").select("status, last_crawled_at, created_at, last_error").maybeSingle(),
+    db.from("conversations").select("id, last_message_at").eq("status", "human").order("last_message_at", { ascending: false }).limit(200),
+    db.from("agent_activity").select("message, created_at").eq("agent", "sales_rep").eq("level", "error").like("message", "Chatbot error%").gte("created_at", ago(DAY)).order("created_at", { ascending: false }).limit(50),
+    db.from("calls").select("status, scheduled_at, created_at, name, organization").in("status", ["scheduled", "requested"]).limit(500),
+    db.from("opportunities").select("id", { count: "exact", head: true }).eq("status", "new").lt("deadline", ago(DAY)),
+    db.from("leads").select("email, phone").not("stage", "in", '("won","lost")').limit(5000),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  let sources: any = await db.from("opportunity_sources").select("id, name, active, auto, last_error, empty_runs").limit(2000);
+  if (sources.error) sources = await db.from("opportunity_sources").select("id, name, active, auto, last_error").limit(2000); // before 025
+  // how many team replies each "human" chat has had
+  const ids = (humans.data ?? []).map((c) => c.id);
+  const { data: staff } = ids.length ? await db.from("messages").select("conversation_id").eq("role", "agent").in("conversation_id", ids).limit(5000) : { data: [] };
+  const replies = new Map<string, number>();
+  for (const m of staff ?? []) replies.set(m.conversation_id, (replies.get(m.conversation_id) ?? 0) + 1);
+  // leads that share an email or a phone number with another open lead
+  const seen = new Map<string, number>();
+  const keyOf = (l: { email?: string | null; phone?: string | null }) =>
+    [l.email ? `e:${String(l.email).toLowerCase()}` : null, l.phone ? `p:${String(l.phone).replace(/\D/g, "").slice(-10)}` : null].filter(Boolean) as string[];
+  for (const l of leads.data ?? []) for (const k of keyOf(l)) seen.set(k, (seen.get(k) ?? 0) + 1);
+  const duplicateLeads = (leads.data ?? []).filter((l) => keyOf(l).some((k) => (seen.get(k) ?? 0) > 1)).length;
+  return {
+    now, orgState: org.data?.agents_state ?? "stopped", setupDone: !!s.setup_done, settings: s, brevoReady: !!BREVO_API_KEY,
+    offerings: offerings.count ?? 0, agents: agents.data ?? [], stuckTasks: stuck.count ?? 0, lastFinished: finished.data?.finished_at ?? null,
+    website: website.data ?? null, sources: sources.data ?? [],
+    humanChats: (humans.data ?? []).map((c) => ({ ...c, agent_replies: replies.get(c.id) ?? 0 })),
+    chatErrors: { count: chatErr.data?.length ?? 0, last: chatErr.data?.[0]?.message ?? null },
+    calls: calls.data ?? [], expiredOpps: expired.count ?? 0, duplicateLeads,
+  };
+}
+
+async function applyFix(f: Finding, now: number): Promise<void> {
+  const fix = f.fix!;
+  const day = istClock(now).date;
+  const check = (r: { error: { message: string } | null }) => { if (r.error) throw new Error(r.error.message); };
+  if (fix.kind === "recover_tasks") check(await db.rpc("recover_agent_tasks", { p_stale_minutes: 20 }));
+  if (fix.kind === "resume_chats") check(await db.from("conversations").update({ status: "bot" }).in("id", fix.ids).eq("status", "human"));
+  if (fix.kind === "website_timeout") check(await db.from("websites").update({ status: "error", last_error: "Reading the website took too long. Press Read again in Business profile." }).eq("status", "analysing"));
+  if (fix.kind === "pause_sources") {
+    check(await db.from("opportunity_sources").update({ active: false, manager_note: `Paused by the Health Monitor on ${day}: it failed 8 checks in a row. Turn it on again any time.` }).in("id", fix.ids));
+  }
+  if (fix.kind === "call_hours") check(await db.from("bot_settings").update({ call_hours: fix.value }).eq("id", 1));
+  if (fix.kind === "alert_emails") check(await db.from("bot_settings").update({ alert_emails: fix.value }).eq("id", 1));
+}
+
+async function healthRun() {
+  const now = Date.now();
+  const findings = healthCheck(await healthSnapshot(now));
+  let fixed = 0;
+  for (const f of findings.filter((x) => x.fix)) {
+    try { await applyFix(f, now); fixed++; } catch (e) {
+      f.fixed = undefined;
+      f.detail = `${f.detail} (Could not fix it automatically: ${String((e as Error)?.message ?? e).slice(0, 120)})`;
+      delete f.fix;
+    }
+  }
+  const problems = findings.filter((f) => f.level === "problem" && !f.fixed).length;
+  const warnings = findings.filter((f) => f.level === "warning" && !f.fixed).length;
+  const score = healthScore(findings); // what was fixed keeps its "fix" and costs nothing
+  // announce only what is new since the last check
+  const { data: prev } = await db.from("agent_reports").select("items").eq("agent", "health_monitor").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  // deno-lint-ignore no-explicit-any
+  const before = new Set(((prev?.items ?? []) as any[]).map((i) => i.id));
+  const fresh = findings.filter((f) => !f.fixed && f.level === "problem" && !before.has(f.id));
+  await db.from("agent_reports").insert({
+    agent: "health_monitor",
+    title: problems + warnings ? `${[problems && plural(problems, "problem", "problems"), warnings && plural(warnings, "warning", "warnings")].filter(Boolean).join(", ")}${fixed ? `; fixed ${fixed}` : ""}` : fixed ? `All good after fixing ${fixed}` : "All good",
+    items: findings, data: { score, fixed, problems, warnings },
+  });
+  if (fresh.length) {
+    await db.from("alerts").insert({ kind: "info", title: `Health Monitor: ${fresh[0].title}${fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ""}`, body: fresh[0].detail.slice(0, 500), link: "/automation/agents" });
+  }
+  return { findings, fixed, problems, warnings, score };
+}
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
 // ───────────── agent tasks (sent by the orchestrator) ─────────────
 const TASKS: Record<string, TaskHandler> = {
   // Meeting Scheduler: reminds the team 30 minutes before each booked call
@@ -488,6 +576,15 @@ const TASKS: Record<string, TaskHandler> = {
       r.advice ? `suggests a minimum match of ${r.advice.to}% instead of ${r.advice.from}%` : "",
     ].filter(Boolean);
     return { summary: `Reviewed the pipeline: ${bits.join("; ")}`, attention: r.items.length, urgent: r.urgent, paused: r.paused };
+  },
+  // Health Monitor: checks the app and fixes what is safe to fix
+  health_check: async () => {
+    const r = await healthRun();
+    const bits = [
+      r.problems || r.warnings ? `found ${[r.problems && plural(r.problems, "problem", "problems"), r.warnings && plural(r.warnings, "warning", "warnings")].filter(Boolean).join(" and ")}` : "found nothing wrong",
+      r.fixed ? `fixed ${r.fixed} by itself` : "",
+    ].filter(Boolean);
+    return { summary: `Checked the app: ${bits.join(", ")} (health ${r.score}/100)`, problems: r.problems, fixed: r.fixed, score: r.score };
   },
   // Assistant: the daily summary, once a day at the chosen time
   daily_brief: async () => {
@@ -537,6 +634,12 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
   if (body?.action === "weekly") return json(await weekly(true));
   if (body?.action === "reminders") return json(await reminders());
   // "Send now" on the Agents page: the summary as it stands, to WhatsApp and email
+  // "Check now" on the Agents page: the Health Monitor runs straight away
+  if (body?.action === "health_now") {
+    if (member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
+    const r = await healthRun();
+    return json({ fixed: r.fixed, problems: r.problems, warnings: r.warnings, score: r.score });
+  }
   if (body?.action === "brief_now") {
     if (member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
     const r = await dailyBrief(true);

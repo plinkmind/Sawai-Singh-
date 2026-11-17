@@ -143,3 +143,26 @@ It also **learns from results** (suggestion 1): an automatic search with 12+ rej
 **WhatsApp delivery.** It uses the WhatsApp Business number already connected in Settings → Bot knowledge → Channels. WhatsApp only delivers a business's free-text message within 24 hours of your last message to that number. For delivery every day, create a **Utility** template once in WhatsApp Manager with the body `Your PlinkMind daily summary: {{1}}`, and write its name in the Assistant's settings; the summary is then sent on one line. Without either, the summary still goes by email and is shown in the app, with the reason WhatsApp refused.
 
 Not tried against the live WhatsApp API from here: press **Send now** once after deploying and check it arrives.
+
+## 8. Admin-only Automation, Clear data, a smarter chatbot, and the Health Monitor
+
+**What changed**
+- **Automation is admin-only.** Team members don't see it in the menu, on the Dashboard or in Settings; opening `/automation` directly shows "Admins only". (The database already refused their changes; now the screen matches.)
+- **Settings → Data → Clear data** (admins). Shows how much there is, then deletes leads, opportunities, chats, calls, emails sent, alerts and agent history for *your organisation only*, after you type `DELETE`. Tick "also clear my setup" to remove offerings, sources, searches, FAQs, events and the website too. Always kept: team, settings, keys, and the **do-not-contact list** (so nobody who unsubscribed gets emailed again). Agents are stopped afterwards. This cannot be undone.
+- **Chatbot no longer stops after "book a call":**
+  - After booking it asks what the call should cover (saved on the lead), then keeps answering.
+  - A visitor who already has a call is offered to **move** it instead of booking a second one.
+  - With an AI model connected, the AI leads the talk (answers, asks what they need, steers to a call); name, phone and time still follow the fixed steps. Switch: Settings → Bot knowledge → "Let the AI model lead chatbot conversations" (on by default).
+  - "Talk to our team" no longer silences the bot forever: if nobody from the team replies within 10 minutes, the bot comes back. You get an alert linking to the chat.
+  - An error no longer hands the chat to nobody: the visitor is asked to send again; only after 3 errors in a row does it go to the team. Errors appear in the agent activity log.
+- **Health Monitor (9th agent)**, every 6 hours or "Check now" in Automation → Agents. It checks the schedule, stuck tasks, failing sources, unanswered chats, calls without a time, email and alert setup, AI setup and duplicates, gives a score, and **fixes the safe things by itself**: restarts stuck tasks, un-sticks a website analysis, hands unanswered chats back to the bot, pauses automatic searches that keep failing, repairs unreadable call hours and invalid alert emails. Everything else it reports with an Open link. It never deletes anything and never changes code.
+
+**Deploy**
+1. Supabase → SQL editor: run `supabase/migrations/027_health_cleardata.sql`.
+2. Deploy the functions:
+   ```
+   node scripts/sync-shared.mjs
+   supabase functions deploy chat notify orchestrator
+   ```
+3. Push the app (Vercel redeploys): `git add -A && git commit -m "Admin-only automation, clear data, chatbot, health monitor" && git push`
+4. Automation → Agents → Health Monitor → **Check now**.

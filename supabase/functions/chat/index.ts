@@ -10,7 +10,10 @@
 //   { action: "poll", visitor_id, since }        → new messages after `since` (for team replies)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { BTN, botTurn, computeScore, extractContact, greetingReply, type Knowledge, type Reply, type Slot, type TurnResult } from "./bot.ts";
+import {
+  aiShouldHandle, aiSystemPrompt, applyAiTurn, BTN, botTurn, computeScore, extractContact, greetingReply, type Knowledge, parseAiTurn, type Reply,
+  type Slot, type TurnResult,
+} from "./bot.ts";
 import { aiChat, loadAIConfig } from "./ai.ts";
 import { addToGoogleCalendar, b64, makeIcs, meetingLink } from "./extras.ts";
 import { clientIp, type TeamUser, teamUser, withCors } from "./security.ts";
@@ -271,6 +274,7 @@ async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult[
     meet_url: meet,
   }).select().single();
   if (error) { console.error(error); return null; }
+  if (booking.replaces) await db.from("calls").update({ status: "cancelled" }).eq("id", booking.replaces).eq("conversation_id", conv.id);
   if (booking.iso) await addToGoogleCalendar(db, call, k.settings).catch((e) => console.error("calendar", e));
 
   const who = [call.name, call.organization].filter(Boolean).join(", ") || "A website visitor";
@@ -279,7 +283,7 @@ async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult[
   const body = [`When: ${when}`, call.phone && `Phone: ${call.phone}`, call.email && `Email: ${call.email}`, topic && `About: ${topic}`]
     .filter(Boolean).join("\n");
   const bodyFull = `${body}${meet ? `\nVideo link: ${meet}` : ""}`;
-  await db.from("alerts").insert({ kind: "call_booked", title, body: bodyFull, link: "/calls" });
+  await db.from("alerts").insert({ kind: "call_booked", title: booking.replaces ? `Call moved: ${who}` : title, body: bodyFull, link: "/meetings" });
   const site = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
   // calendar invite (.ics) for the team, and for the visitor when they gave an email
   const invite = booking.iso && EMAIL_RE.test(String(k.settings?.sender_email ?? ""))
@@ -353,16 +357,33 @@ async function processText(conv: any, text: string, extraLead: Record<string, un
   const visitorMsg = await addMessage(conv.id, "visitor", text);
   const lead = await getLead(conv);
 
+  // Handed to the team, but nobody has answered: the bot comes back instead of leaving the visitor waiting.
+  if (conv.status === "human" && await teamIsSilent(conv)) {
+    conv.status = "bot";
+    conv.bot_state = { ...(conv.bot_state ?? {}), step: "menu", handoff_at: undefined };
+    await db.from("conversations").update({ status: "bot", bot_state: conv.bot_state }).eq("id", conv.id);
+    await addMessage(conv.id, "bot", "Our team hasn't been able to join yet, so I'm back to help. They'll still see this chat.");
+  }
+
   if (conv.status === "bot") {
+    // deno-lint-ignore no-explicit-any
+    let k: any = null;
     try {
-      const k = await loadKnowledge();
-      const result = botTurn(text, conv.bot_state ?? {}, lead, k);
-      if (result.unknown) {
-        const answer = await aiAnswer(text, conv.id, k);
-        if (answer) {
-          result.replies = [{ content: answer, options: [BTN.call, BTN.demo, BTN.all] }];
-          result.state.fails = 0;
-          result.leadPatch.requirement_append = result.leadPatch.requirement_append ?? text.slice(0, 300);
+      k = await loadKnowledge();
+      k.booked = await nextCallFor(conv);
+      const state = conv.bot_state ?? {};
+      let result: TurnResult | null = null;
+      // free text goes to the AI model first, when one is connected (Settings → Bot knowledge)
+      if (k.settings?.bot_ai_first !== false && aiShouldHandle(text, state, k)) result = await aiTurn(text, conv.id, lead, state, k);
+      if (!result) {
+        result = botTurn(text, state, lead, k);
+        if (result.unknown) {
+          const answer = await aiAnswer(text, conv.id, k);
+          if (answer) {
+            result.replies = [{ content: answer, options: [BTN.call, BTN.demo, BTN.all] }];
+            result.state.fails = 0;
+            result.leadPatch.requirement_append = result.leadPatch.requirement_append ?? text.slice(0, 300);
+          }
         }
       }
       // A question alone shouldn't create a lead: keep it aside until the visitor shares something real.
@@ -385,18 +406,32 @@ async function processText(conv: any, text: string, extraLead: Record<string, un
       for (const [key, v] of Object.entries(extraLead)) if (v && !lead?.[key] && patch[key] === undefined) patch[key] = v;
       const saved = await saveLead(conv, lead, patch);
       const meet = result.booking ? await createCall(conv, saved ?? lead, result.booking, k) : null;
-      if (meet) result.replies.push({ content: `📹 Video call link (or we'll phone you): ${meet}${(saved ?? lead)?.email ? "\nWe've emailed you a calendar invite." : ""}` });
+      if (meet) result.replies.splice(1, 0, { content: `📹 Video call link (or we'll phone you): ${meet}${(saved ?? lead)?.email ? "\nWe've emailed you a calendar invite." : ""}` });
+      st.errors = 0;
+      if (result.handoff) st.handoff_at = new Date().toISOString();
       await db
         .from("conversations")
         .update({ bot_state: result.state, ...(result.handoff ? { status: "human" } : {}) })
         .eq("id", conv.id);
-      if (result.handoff) conv.status = "human";
+      if (result.handoff) {
+        conv.status = "human";
+        await db.from("alerts").insert({ kind: "info", title: `A visitor asked for a person${(saved ?? lead)?.name ? `: ${(saved ?? lead).name}` : ""}`, body: text.slice(0, 300), link: `/conversations?c=${conv.id}` });
+      }
       for (const r of result.replies) await addBotReply(conv.id, r);
     } catch (e) {
+      // Something failed on our side. The bot stays in the chat (it used to go silent for good).
       console.error(e);
-      await db.from("conversations").update({ status: "human" }).eq("id", conv.id);
-      conv.status = "human";
-      await addMessage(conv.id, "bot", "Thanks! A member of our team will reply here shortly.");
+      const errors = Number(conv.bot_state?.errors ?? 0) + 1;
+      await db.from("agent_activity").insert({ agent: "sales_rep", level: "error", message: `Chatbot error: ${String((e as Error)?.message ?? e).slice(0, 300)}` }).then(() => {}, () => {});
+      const phone = k?.settings?.contact_phone ? ` or call us at ${k.settings.contact_phone}` : "";
+      if (errors >= 3) {
+        await db.from("conversations").update({ status: "human", bot_state: { ...(conv.bot_state ?? {}), errors: 0, handoff_at: new Date().toISOString() } }).eq("id", conv.id);
+        conv.status = "human";
+        await addMessage(conv.id, "bot", `Sorry, I'm having trouble right now. A member of our team will reply here shortly${phone}.`);
+      } else {
+        await db.from("conversations").update({ bot_state: { ...(conv.bot_state ?? {}), errors } }).eq("id", conv.id);
+        await addMessage(conv.id, "bot", `Sorry, something went wrong on my side. Could you send that again? You can also leave your phone number and we'll call you${phone}.`, { options: [BTN.call, BTN.all] });
+      }
     }
   } else {
     // a human is handling this chat: still save any phone/email the visitor types
@@ -408,6 +443,58 @@ async function processText(conv: any, text: string, extraLead: Record<string, un
     await saveLead(conv, lead, patch);
   }
   return visitorMsg;
+}
+
+// How long the visitor waits for a person before the bot takes the chat back
+const HUMAN_WAIT_MS = 10 * 60000;
+
+// The chat is with the team, but no team member has written in it for a while and the
+// last staff message is old: the visitor is waiting for nobody.
+// deno-lint-ignore no-explicit-any
+async function teamIsSilent(conv: any): Promise<boolean> {
+  const { data: staff } = await db.from("messages").select("role, created_at").eq("conversation_id", conv.id)
+    .in("role", ["bot", "agent"]).order("created_at", { ascending: false }).limit(20);
+  const list = staff ?? [];
+  const lastAgent = list.find((m) => m.role === "agent");
+  // a team member replied in the last 2 hours: they are handling it
+  if (lastAgent && Date.now() - new Date(lastAgent.created_at).getTime() < 2 * 3600000) return false;
+  const since = conv.bot_state?.handoff_at ? new Date(conv.bot_state.handoff_at).getTime() : list[0] ? new Date(list[0].created_at).getTime() : 0;
+  return Date.now() - since > HUMAN_WAIT_MS;
+}
+
+// This visitor's next call (booked or still to be confirmed), so the bot doesn't book a second one
+// deno-lint-ignore no-explicit-any
+async function nextCallFor(conv: any): Promise<{ id: string; label: string } | null> {
+  const { data } = await db.from("calls").select("id, scheduled_at, requested_time, status").eq("conversation_id", conv.id)
+    .in("status", ["scheduled", "requested"]).order("created_at", { ascending: false }).limit(3);
+  const c = (data ?? []).find((x) => x.status === "requested" || (x.scheduled_at && new Date(x.scheduled_at).getTime() > Date.now()));
+  if (!c) return null;
+  return { id: c.id, label: c.scheduled_at ? `${fmtIST(new Date(c.scheduled_at).getTime())} (India time)` : `"${c.requested_time}" (to be confirmed by our team)` };
+}
+
+// The AI model leads the conversation; null when no model is connected or its answer isn't usable.
+// deno-lint-ignore no-explicit-any
+async function aiTurn(text: string, convId: string, lead: any, state: any, k: Knowledge): Promise<TurnResult | null> {
+  const ai = await loadAIConfig(db).catch(() => null);
+  if (!ai) return null;
+  const { data: hist } = await db.from("messages").select("role, content").eq("conversation_id", convId).order("created_at", { ascending: false }).limit(12);
+  const history = (hist ?? []).reverse().slice(0, -1)
+    .map((m) => ({ role: (m.role === "visitor" ? "user" : "assistant") as "user" | "assistant", content: String(m.content).slice(0, 700) }));
+  try {
+    const raw = await aiChat(ai, [{ role: "system", content: aiSystemPrompt(k, lead) }, ...history, { role: "user", content: text.slice(0, 1500) }],
+      { json: true, maxTokens: 350, timeoutMs: 25000 });
+    const turn = parseAiTurn(raw);
+    if (!turn) return null;
+    // an amount of money that isn't in your facts → let the rules answer instead
+    const known = JSON.stringify(k.offerings.map((o) => o.price_range ?? "")) + JSON.stringify(k.faqs.map((f) => f.answer ?? ""));
+    for (const m of turn.reply.match(/(₹|rs\.?|inr|\$)\s?[\d,.]+|[\d,.]+\s?(lakh|lac|crore)/gi) ?? []) {
+      if (!known.replace(/[^\d]/g, " ").includes(m.replace(/[^\d]/g, ""))) return null;
+    }
+    return applyAiTurn(turn, text, state, lead, k);
+  } catch (e) {
+    console.error("AI turn failed", e);
+    return null;
+  }
 }
 
 // ───────────── Facebook Messenger, Instagram and WhatsApp ─────────────

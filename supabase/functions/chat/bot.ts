@@ -7,7 +7,9 @@
 export type Reply = { content: string; options?: string[] };
 
 export type BotState = {
-  step?: "menu" | "ask_name" | "ask_contact" | "ask_org" | "ask_time";
+  step?: "menu" | "ask_name" | "ask_contact" | "ask_org" | "ask_time" | "ask_need";
+  handoff_at?: string; // when the chat was handed to the team (the bot comes back if nobody answers)
+  replaces?: string;   // a booked call this booking moves to a new time
   slots?: Slot[]; // call times offered at ask_time
   phone_asked?: boolean;
   goal?: "demo" | "event" | "callback";
@@ -25,6 +27,7 @@ export type Knowledge = {
   offerings: any[];
   events: any[]; // upcoming, active, sorted by start_at
   faqs: any[];
+  booked?: { id: string; label: string } | null; // this visitor's next booked or requested call
 };
 
 export type TurnResult = {
@@ -33,7 +36,7 @@ export type TurnResult = {
   leadPatch: Record<string, unknown>; // fields to save on the lead (empty = nothing to save)
   handoff: boolean; // true = hand the chat to a human
   unknown?: boolean; // the bot didn't understand (index.ts may ask the AI model instead)
-  booking?: { iso: string | null; label: string; kind: "demo" | "callback" }; // a call to save + alert the team
+  booking?: { iso: string | null; label: string; kind: "demo" | "callback"; replaces?: string }; // a call to save + alert the team
 };
 
 // ───────────── Buttons ─────────────
@@ -45,6 +48,7 @@ export const BTN = {
   human: "🙋 Talk to our team",
   all: "🔎 See all solutions",
   skip: "Skip",
+  move: "🔁 Choose another time",
 };
 const JOIN = "Join: ";
 
@@ -409,18 +413,42 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
     }
     const kind = state.goal === "demo" ? "demo" : "callback";
     const label = slot ? slot.label : raw.slice(0, 80);
+    const replaces = state.replaces;
     const urgent = k.settings?.contact_phone ? ` For anything urgent, call us at ${k.settings.contact_phone}.` : "";
     const onPhone = leadNow.phone ? ` on ${leadNow.phone}` : "";
     patch.stage = kind === "demo" ? "demo_booked" : "qualified";
     patch.notes_append = `${kind === "demo" ? "Demo call" : "Call"} ${slot ? "booked" : "requested"}: ${label}${slot ? " (India time)" : ""}`;
-    booking = { iso: slot?.iso ?? null, label, kind };
-    Object.assign(state, { step: "menu", goal: undefined, slots: undefined });
+    booking = { iso: slot?.iso ?? null, label, kind, ...(replaces ? { replaces } : {}) };
+    Object.assign(state, { step: "menu", goal: undefined, slots: undefined, replaces: undefined });
     replies.push({
       content: slot
-        ? `Booked ✅ ${label} (India time). We'll call you${onPhone}.${urgent}`
+        ? `${replaces ? "Moved" : "Booked"} ✅ ${label} (India time). We'll call you${onPhone}.${urgent}`
         : `Thanks! ✅ We've noted "${label}". Our team will confirm the exact time with you${onPhone}.${urgent}`,
-      options: [BTN.events, BTN.all],
     });
+    // keep the conversation going: one question that makes the call useful
+    if (!String(leadNow.requirement ?? "").trim()) {
+      state.step = "ask_need";
+      replies.push({ content: "To make the call useful, what would you like to discuss? A line about your requirement helps us prepare (e.g. how many sites or users, location, timeline).", options: [BTN.skip] });
+    } else {
+      replies.push({ content: "Is there anything you'd like to know before the call?", options: [BTN.all] });
+    }
+    return done();
+  }
+
+  if (state.step === "ask_need") {
+    state.step = "menu";
+    if (sameButton(raw, BTN.skip) || has(t, WORDS.skip)) {
+      replies.push({ content: "No problem. We'll talk soon! Anything else I can help with?", options: [BTN.all] });
+      return done();
+    }
+    // a question instead of an answer → answer it (and keep what they wrote)
+    if (raw.includes("?")) {
+      const next = botTurn(text, { ...state, step: "menu" }, lead, k);
+      next.leadPatch.requirement_append = next.leadPatch.requirement_append ?? raw.slice(0, 500);
+      return next;
+    }
+    patch.requirement_append = raw.slice(0, 500);
+    replies.push({ content: "Thanks, noted ✅ Our team will come prepared. Anything else I can help with?", options: [BTN.all] });
     return done();
   }
 
@@ -439,6 +467,19 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
     patch.event_id = eventBtn.id;
     leadNow.event_id = eventBtn.id;
     apply(nextCollect(state, leadNow, k));
+    return done();
+  }
+
+  if (k.booked && (sameButton(raw, BTN.move) || sameButton(raw, BTN.call) || sameButton(raw, BTN.demo) || has(t, WORDS.call) || has(t, ["reschedule", "change time", "another time", "different time"]))) {
+    if (!sameButton(raw, BTN.move) && !has(t, ["reschedule", "change", "another", "different", "move"])) {
+      replies.push({ content: `You already have a call with us: ${k.booked.label} ✅\n\nWould you like to move it to another time?`, options: [BTN.move, BTN.all] });
+      return done();
+    }
+    state.goal = state.goal ?? "callback";
+    state.replaces = k.booked.id;
+    const slots = (k.slots ?? []).slice(0, 3);
+    Object.assign(state, { step: "ask_time", slots });
+    replies.push({ content: "Sure. Pick a new time (India time) or type one:", options: [...slots.map((x) => x.label), BTN.other] });
     return done();
   }
 
@@ -553,4 +594,115 @@ export function botTurn(text: string, stateIn: BotState, lead: any, k: Knowledge
     replies.push({ content: "Sorry, I didn't quite get that. You can pick one of these or ask about a solution, price, demo or event:", options: menuOptions(k) });
   }
   return notUnderstood();
+}
+
+// ───────────── AI-led conversation (when an AI model is connected) ─────────────
+// The model talks, understands and qualifies; the booking itself (name, phone, time) stays
+// with the rules above, which never get a phone number or a time wrong.
+export type AiTurn = {
+  reply: string;
+  action: "none" | "book_call" | "book_demo" | "human";
+  offering: number | null;          // 1-based, in the order given to the model
+  lead: { name?: string; organization?: string; city?: string; requirement?: string; budget?: string; timeline?: string };
+};
+
+/** Is this a message the AI should handle (free text, not a button, not an answer to a form question)? */
+export function aiShouldHandle(raw: string, state: BotState, k: Knowledge): boolean {
+  if (state.step && state.step !== "menu") return false;
+  const r = raw.trim();
+  if (!r || r.length > 1500) return false;
+  if (Object.values(BTN).some((b) => sameButton(r, b))) return false;
+  if (k.offerings.some((o) => sameButton(r, o.name)) || r.startsWith(JOIN)) return false;
+  return true;
+}
+
+/** Reads the model's JSON answer; null when it isn't usable (the rules answer instead). */
+export function parseAiTurn(raw: string): AiTurn | null {
+  const m = String(raw ?? "").match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let j: any;
+  try { j = JSON.parse(m[0]); } catch { return null; }
+  const reply = typeof j?.reply === "string" ? j.reply.trim() : "";
+  if (reply.length < 2 || reply.length > 1200 || /https?:\/\//i.test(reply)) return null;
+  const action = ["none", "book_call", "book_demo", "human"].includes(j.action) ? j.action : "none";
+  const n = Number(j.offering);
+  const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() && !/^(null|none|unknown|n\/a)$/i.test(v.trim()) ? v.trim().slice(0, max) : undefined);
+  const l = j.lead ?? {};
+  return {
+    reply, action, offering: Number.isInteger(n) && n >= 1 ? n : null,
+    lead: { name: str(l.name, 60), organization: str(l.organization, 200), city: str(l.city, 80), requirement: str(l.requirement, 500), budget: str(l.budget, 80), timeline: str(l.timeline, 80) },
+  };
+}
+
+/** Turns the model's answer into the same result the rules produce. */
+export function applyAiTurn(ai: AiTurn, text: string, stateIn: BotState, lead: any, k: Knowledge): TurnResult {
+  const state: BotState = { step: "menu", fails: 0, ...stateIn };
+  const replies: Reply[] = [];
+  const patch: Record<string, unknown> = {};
+  const contact = extractContact(text);
+  if (contact.phone && !lead?.phone) patch.phone = contact.phone;
+  if (contact.email && !lead?.email) patch.email = contact.email;
+  // only what the visitor said about themselves; never overwrite what we already know
+  if (ai.lead.name && !lead?.name && cleanName(ai.lead.name).length >= 2) patch.name = cleanName(ai.lead.name);
+  if (ai.lead.organization && !lead?.organization) patch.organization = ai.lead.organization;
+  if (ai.lead.city && !lead?.city) patch.city = ai.lead.city;
+  if (ai.lead.requirement) patch.requirement_append = ai.lead.requirement;
+  const extra = [ai.lead.budget && `Budget: ${ai.lead.budget}`, ai.lead.timeline && `Timeline: ${ai.lead.timeline}`].filter(Boolean).join(" · ");
+  if (extra && !String(lead?.notes ?? "").includes(extra)) patch.notes_append = extra;
+  const o = ai.offering ? k.offerings[ai.offering - 1] : null;
+  if (o && !lead?.offering_id) { patch.offering_id = o.id; patch.interest = o.name; state.offering_id = o.id; }
+  const leadNow = { ...(lead ?? {}), ...patch };
+
+  if (ai.action === "human") {
+    replies.push({ content: ai.reply });
+    replies.push({
+      content: (k.settings?.handoff_message || "I've asked a member of our team to join this chat. They will reply here shortly.") +
+        (leadNow.phone || leadNow.email ? "" : "\n\nMeanwhile, please share your phone number in case we miss you here."),
+    });
+    return { replies, state: { ...state, step: "menu", goal: undefined }, leadPatch: patch, handoff: true };
+  }
+  if (ai.action === "book_call" || ai.action === "book_demo") {
+    // an existing call: the rules offer to move it
+    if (k.booked) return botTurn(BTN.call, state, lead, k);
+    replies.push({ content: ai.reply });
+    state.goal = ai.action === "book_demo" ? "demo" : "callback";
+    const next = nextCollect(state, leadNow, k);
+    replies.push(next.reply);
+    Object.assign(state, next.state);
+    Object.assign(patch, next.patch);
+    return { replies, state, leadPatch: patch, handoff: false };
+  }
+  replies.push({ content: ai.reply, options: o ? [BTN.demo, BTN.call, BTN.all] : [BTN.call, BTN.all] });
+  return { replies, state, leadPatch: patch, handoff: false };
+}
+
+/** What the model is told: the facts it may use, what is known about the visitor, and how to answer. */
+export function aiSystemPrompt(k: Knowledge, lead: any): string {
+  const s = k.settings ?? {};
+  const offerings = k.offerings.slice(0, 15).map((o, i) =>
+    `${i + 1}. ${o.name}: ${String(o.description ?? "").slice(0, 280)}${o.target_customers ? ` For: ${String(o.target_customers).slice(0, 120)}.` : ""}${o.use_cases ? ` Uses: ${String(o.use_cases).slice(0, 160)}.` : ""}${o.price_range ? ` Price: ${o.price_range}.` : ""}`).join("\n");
+  const faqs = k.faqs.slice(0, 25).map((f) => `Q: ${f.question} A: ${String(f.answer ?? "").slice(0, 240)}`).join("\n");
+  const events = k.events.slice(0, 5).map((e) => `- ${e.title} on ${new Date(e.start_at).toDateString()}${e.city ? ` in ${e.city}` : ""}`).join("\n");
+  const known = lead
+    ? ["name", "organization", "city", "phone", "email", "interest", "requirement"].filter((f) => lead[f]).map((f) => `${f}: ${String(lead[f]).slice(0, 200)}`).join("; ")
+    : "";
+  return `You are the sales assistant on the website of ${s.company_name || "our company"}. ${String(s.about ?? "").slice(0, 600)}
+Tone: ${s.tone || "friendly, helpful and concise"}.
+
+WHAT WE SELL (numbered):
+${offerings || "(not set up yet)"}
+${faqs ? `\nFAQ:\n${faqs}` : ""}${events ? `\nEVENTS:\n${events}` : ""}
+${known ? `\nALREADY KNOWN ABOUT THIS VISITOR: ${known}` : ""}${k.booked ? `\nThis visitor already has a call booked: ${k.booked.label}.` : ""}
+
+HOW TO TALK:
+- Help the visitor like a good salesperson: answer their question from the facts above, then ask ONE short question that moves things forward (what they need, for whom, where, how many, by when).
+- When they show interest, or ask to talk, call, meet, get a quote or see a demo: set action "book_call" (or "book_demo" for a demo) and reply with ONE short sentence, no question. The booking form then asks for their name, phone and time; never ask for those yourself.
+- Set action "human" only if they clearly ask for a person, or are upset.
+- Never invent prices, dates, features, discounts or promises. If the facts don't cover it, say the team will confirm on a call and set action "book_call".
+- Reply in the visitor's language (English, Hindi or Hinglish), under 70 words, plain text, no links.
+
+Answer ONLY with JSON:
+{"reply": "...", "action": "none|book_call|book_demo|human", "offering": number of the offering they mean or null,
+ "lead": {"name": only if they told you, "organization": ..., "city": ..., "requirement": what they need in their words, "budget": ..., "timeline": ...}}
+Use null for anything not said.`;
 }

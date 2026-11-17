@@ -95,10 +95,10 @@ test('WhatsApp numbers: digits with country code; ten digits means India', () =>
   assert.equal(waNumber('12345'), null);
 });
 
-test('the app, the database and the orchestrator agree on the eight agents', () => {
-  const sql = readFileSync(new URL('../supabase/migrations/026_manager_assistant.sql', import.meta.url), 'utf8');
+test('the app, the database and the orchestrator agree on every agent', () => {
+  const sql = readFileSync(new URL('../supabase/migrations/027_health_cleardata.sql', import.meta.url), 'utf8');
   const orch = readFileSync(new URL('../supabase/functions/orchestrator/index.ts', import.meta.url), 'utf8');
-  assert.equal(AGENTS.length, 8);
+  assert.equal(AGENTS.length, 9);
   for (const a of AGENTS) {
     assert.match(sql, new RegExp(`when '${a.kind}'\\s+then ${DEFAULT_MINUTES[a.kind]}\\b`), `${a.kind}: minutes differ from the database`);
     assert.match(sql, new RegExp(`when '${a.task}'\\s+then '${a.kind}'`), `${a.task} → ${a.kind} missing in agent_for_task`);

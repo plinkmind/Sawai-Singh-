@@ -37,6 +37,8 @@ const CHATBOT_FIELDS = [
   { key: 'greeting', label: 'First message to visitors', type: 'textarea', rows: 2 },
   { key: 'tone', label: 'Tone of voice', type: 'textarea', rows: 2 },
   { key: 'handoff_message', label: 'Message when handing over to a person', type: 'textarea', rows: 2 },
+  { key: 'bot_ai_first', label: 'Let the AI model lead chatbot conversations', type: 'checkbox',
+    help: 'With an AI model connected (Autopilot below), the bot answers questions, asks what the visitor needs and steers them to a call. Booking (name, phone, time) always follows fixed steps. Off: the bot uses its fixed menu and asks the AI only when it does not understand.' },
 ];
 
 const EMAIL_FIELDS = [
@@ -66,7 +68,8 @@ function SettingsForm({ fields, extra }) {
   };
 
   if (!s) return <p className="muted">Loading…</p>;
-  const value = (f) => (f.key === 'require_contact' ? s.require_contact !== false : s[f.key]);
+  // switches that are on unless turned off
+  const value = (f) => (['require_contact', 'bot_ai_first'].includes(f.key) ? s[f.key] !== false : s[f.key]);
   return (
     <form className="card" onSubmit={save}>
       <div className="form-grid">

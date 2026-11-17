@@ -15,7 +15,7 @@ const NAV = [
   { to: '/leads', label: 'Leads', icon: Users, badge: 'leads' },
   { to: '/conversations', label: 'AI Conversations', icon: Sparkles, badge: 'chats' },
   { to: '/meetings', label: 'Meetings', icon: CalendarDays, badge: 'meetings' },
-  { to: '/automation', label: 'Automation', icon: Zap },
+  { to: '/automation', label: 'Automation', icon: Zap, admin: true }, // team members don't see it
   { to: '/settings', label: 'Settings', icon: SettingsIcon },
 ];
 
@@ -215,7 +215,7 @@ export default function Layout({ session }) {
           <button className="icon-btn light only-mobile" aria-label="Close menu" onClick={() => setOpen(false)}><X size={18} /></button>
         </div>
         <nav aria-label="Main">
-          {NAV.map(({ to, label, icon: Icon, end, badge }) => (
+          {NAV.filter((n) => !n.admin || isAdmin).map(({ to, label, icon: Icon, end, badge }) => (
             <NavLink key={to} to={to} end={end} onClick={() => setOpen(false)}
               className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
               <Icon size={20} />
