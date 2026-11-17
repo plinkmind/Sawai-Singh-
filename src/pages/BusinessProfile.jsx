@@ -6,13 +6,13 @@
 //
 // Where you sell is one optional choice (local / a country / worldwide), suggested from
 // the website. No city is needed for the agents to start finding buyers.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Globe, Boxes, Rocket, RefreshCw, Loader2, Plus, CheckCircle2, AlertTriangle, Play, Pause, Square, MapPin, Search, Trash2 } from 'lucide-react';
 import { supabase, timeAgo, fmtDateTime } from '../lib/supabase';
 import { useTeam } from '../lib/team';
 import { invokeFn } from '../components/AutopilotSettings';
-import { buyerSearches, customersOf, planSearches } from '../finder/setupPlan';
+import { buyerSearches, customersOf } from '../finder/setupPlan';
 import { stateText } from '../lib/agents';
 
 const HOUR = 3600000;
@@ -151,7 +151,6 @@ export default function BusinessProfile() {
   };
 
   const active = offerings.filter((o) => o.active !== false);
-  const plan = useMemo(() => planSearches(active, market?.scope === 'local' ? market.cities : ''), [offerings, market]); // eslint-disable-line react-hooks/exhaustive-deps
   const state = org?.agents_state ?? 'stopped';
   const running = state === 'running';
 
@@ -167,18 +166,10 @@ export default function BusinessProfile() {
     if (e) throw new Error(e.message.includes('target_') ? 'One database update is missing: run supabase/migrations/025_discovery.sql in Supabase, then try again.' : e.message);
   };
   const applySearches = async () => {
-    // optional organisation lists: only the ones made here are rebuilt; your own stay as they are
-    if (plan.searches.length || autoSearches) {
-      const del = await supabase.from('prospect_searches').delete().eq('auto', true);
-      if (del.error) throw new Error(del.error.message);
-      if (plan.searches.length) {
-        const rows = plan.searches.map(({ offering_name, ...r }) => r); // eslint-disable-line no-unused-vars
-        const ins = await supabase.from('prospect_searches').insert(rows);
-        if (ins.error) throw new Error(ins.error.message);
-      }
-    }
-    // buying-intent searches are rebuilt on the server from the offerings and the market
-    await invokeFn('finder', { action: 'sync' });
+    // buying-intent sources AND organisation lists are rebuilt on the server from the offerings and the
+    // market (and again on every hourly run). Searches you added yourself are never touched.
+    const r = await invokeFn('finder', { action: 'sync' });
+    setAutoSearches(r?.lists?.total ?? autoSearches);
   };
   const start = () => act('start', async () => {
     await saveMarket();
@@ -300,7 +291,7 @@ export default function BusinessProfile() {
             {market.scope === 'local' && (
               <label className="field"><span>Cities</span>
                 <input value={market.cities} placeholder="Jaipur, Delhi, Mumbai" onChange={(e) => setMarket({ ...market, cities: e.target.value })} />
-                <small className="muted">Used for organisation lists. Leave empty and the agents still search the whole country for buyers.</small>
+                <small className="muted">Used for organisation lists. Leave empty and the main cities of the country are used; buyers are searched in the whole country either way.</small>
               </label>
             )}
           </div>
@@ -318,8 +309,13 @@ export default function BusinessProfile() {
             <div className="chips plan-chips">
               {buyerSearches(active).map((x) => <span key={`${x.offering_id}|${x.term}`} className="chip static" title={x.offering_name}>{x.term}</span>)}
             </div>
-            {plan.searches.length > 0 && (
-              <p className="small muted">Plus {plan.searches.length} organisation {plan.searches.length === 1 ? 'list' : 'lists'} in your cities ({plan.searches.slice(0, 3).map((x) => `${x.query} · ${x.city}`).join(', ')}{plan.searches.length > 3 ? '…' : ''}).</p>
+            {market.scope !== 'worldwide' && (
+              <p className="small muted">
+                Plus organisation lists of each offering&apos;s customers ({active.slice(0, 2).map((o) => o.target_customers?.split(',')[0]?.trim() || o.name).join(', ')}…)
+                {market.scope === 'local' && market.cities.trim() ? ` in ${market.cities}` : ` in the main cities of ${market.country.trim() || 'India'}`}:
+                business directories (Yellow Pages, Yelp, Yell, Gelbe Seiten…), maps and Apollo, depending on the country and your keys. Built and kept up to date by themselves
+                {autoSearches ? <> ({autoSearches} now, <Link className="link" to="/automation/lists">see them</Link>)</> : ''}.
+              </p>
             )}
           </>
         )}

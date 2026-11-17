@@ -205,3 +205,27 @@ Not tried against the live WhatsApp API from here: press **Send now** once after
 2. In **Add a list**: Who = e.g. `dentists`, Where = e.g. `Toronto`, choose the offering.
 3. **Search a business directory** → pick one (grouped by country) → **Add and search**.
 4. Results appear on the page and in Opportunities. The search repeats every week (More options to change).
+
+## 11. Everything from your offerings, automatically
+
+**What changed**
+- Organisation searches are now **built by themselves from your offerings**, the same way the Discovery sources already were. For each active offering, PlinkMind takes **who buys it** (the "Who buys it" column in Business profile, or ideas from its category) and your **market** (country and cities), then sets up:
+  - **India:** the free map (OpenStreetMap) for schools, hospitals, hotels…, and Google Maps through Serper for other kinds of customers.
+  - **US, Canada, Germany, UK, Australia, UAE:** the business directories, spread over all of that country's directories (B2B customers in Germany go to wlw.de first).
+  - **Other countries:** Google Maps through Serper.
+  - **Apollo:** if your Apollo key is saved and your profile names decision makers, one job-title search per offering.
+- **Cities:** the cities in your market, or the 3 main cities of the country when you sell country-wide.
+- **Kept up to date every hour:** add an offering, change who buys it, change the market or save a key, and the lists follow. Lists that are no longer needed are removed. Ones that already ran keep their schedule, so no credits are wasted. The lists you add yourself are never touched, and an automatic list you switch off stays off.
+- **Credits:** at most 9 paid lists (directories and maps), each finding up to 15 businesses every 2 weeks, about 500 Serper requests a month. The free map has no limit.
+- Organisation searches → **Automatic lists from your offerings**: on/off switch, what's running, and **Build now**.
+
+**Deploy**
+1. Run `supabase/migrations/028_directories.sql` again (it now also adds the on/off setting; safe to run twice).
+2. `node scripts/sync-shared.mjs` then `supabase functions deploy finder`
+3. Push the app.
+
+**What you do once**
+1. Business profile: for each offering fill in **Who buys it** (e.g. `schools, museums, event companies`).
+2. Set the **market**: country, and cities if you only sell in some.
+3. Save the **Serper key** (and Apollo if you use it) in Organisation searches → Keys.
+4. Press **Start automation** (or Save). From then on it runs by itself; results arrive in Opportunities, and Autopilot emails the checked ones when it's on.

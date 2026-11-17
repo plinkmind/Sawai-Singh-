@@ -19,8 +19,8 @@ select cron.schedule(
   '0 */3 * * *',
   $$
   select net.http_post(
-    url := 'https://rtvlogllgmvruvtmilee.supabase.co/functions/v1/finder',
-    headers := '{"Content-Type": "application/json", "x-cron-secret": "YFk0tRUDphvN47FPmeV5k1rOdzvqatnX5tTzKEWsiVI"}'::jsonb,
+    url := 'https://YOUR-PROJECT-REF.supabase.co/functions/v1/finder',
+    headers := '{"Content-Type": "application/json", "x-cron-secret": "YOUR-CRON-SECRET"}'::jsonb,
     body := '{"action": "run"}'::jsonb,
     timeout_milliseconds := 120000
   );
@@ -33,8 +33,8 @@ select cron.schedule(
   '*/5 * * * *',
   $$
   select net.http_post(
-    url := 'https://rtvlogllgmvruvtmilee.supabase.co/functions/v1/notify',
-    headers := '{"Content-Type": "application/json", "x-cron-secret": "YFk0tRUDphvN47FPmeV5k1rOdzvqatnX5tTzKEWsiVI"}'::jsonb,
+    url := 'https://YOUR-PROJECT-REF.supabase.co/functions/v1/notify',
+    headers := '{"Content-Type": "application/json", "x-cron-secret": "YOUR-CRON-SECRET"}'::jsonb,
     body := '{"action": "reminders"}'::jsonb
   );
   $$

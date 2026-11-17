@@ -48,6 +48,7 @@ import { parseFeed } from "./feeds.ts";
 import { aiCheck, extractBudget, extractDeadline, extractEmail, pdfLinks, readPdf } from "./smart.ts";
 import { loadAIConfig } from "./ai.ts";
 import { directoryById, directoryNames, ownWebsite } from "./directories.ts";
+import { searchKey, wantedSearches } from "./autosearch.ts";
 import { apolloEmail, apolloSearch, buildProspect, checkEmail, domainOf, googlePlaces, hasUsableContact, isSendable, osmPlaces, type Prospect, serperPlaces } from "./prospects.ts";
 
 const cors = {
@@ -672,6 +673,35 @@ async function syncAutoSources(offerings: any[], enabled: boolean, market: Marke
   return { total: wanted.length, added: toAdd.length, removed: toRemove.length };
 }
 
+// ───────────── automatic organisation searches (from the offerings, like the sources above) ─────────────
+// deno-lint-ignore no-explicit-any
+async function syncAutoSearches(offerings: any[], enabled: boolean, market: Market, settings: any) {
+  // needs the directory / country columns (028_directories.sql)
+  const probe = await db.from("prospect_searches").select("id, directory, country").limit(1);
+  if (probe.error) return { skipped: "Run supabase/migrations/028_directories.sql to build organisation searches from your offerings." };
+  const on = enabled && settings?.auto_org_searches !== false;
+  const [{ data: keys }, { data: icp }, { data: existing }] = await Promise.all([
+    db.from("app_secrets").select("name").in("name", ["serper_key", "google_places_key", "apollo_key"]),
+    db.from("ideal_customer_profiles").select("decision_makers").limit(1).maybeSingle(),
+    db.from("prospect_searches").select("id, provider, directory, query, city, country, titles, offering_id").eq("auto", true),
+  ]);
+  const has = (n: string) => !!keys?.some((k) => k.name === n);
+  const dm = Array.isArray(icp?.decision_makers) ? icp.decision_makers.map(String).filter(Boolean) : [];
+  const plan = on
+    ? wantedSearches(offerings, market, { serper: has("serper_key"), google: has("google_places_key"), apollo: has("apollo_key"), decisionMakers: dm, autoEmail: settings?.autopilot_on !== false })
+    : { searches: [], note: null };
+  const wantedKeys = new Set(plan.searches.map((s) => searchKey(s)));
+  const haveKeys = new Set((existing ?? []).map((e) => searchKey(e)));
+  const toAdd = plan.searches.filter((s) => !haveKeys.has(searchKey(s)));
+  if (toAdd.length) {
+    const { error } = await db.from("prospect_searches").insert(toAdd);
+    if (error) throw error;
+  }
+  const toRemove = (existing ?? []).filter((e) => !wantedKeys.has(searchKey(e))).map((e) => e.id);
+  if (toRemove.length) await db.from("prospect_searches").delete().in("id", toRemove);
+  return { total: plan.searches.length, added: toAdd.length, removed: toRemove.length, note: plan.note };
+}
+
 async function loadBasics() {
   const [{ data: offerings }, { data: s }] = await Promise.all([
     db.from("offerings").select("id, name, category, keywords, description, use_cases, target_customers").eq("active", true),
@@ -771,6 +801,7 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
   let aiDismissed = 0;
   let aiRescued = 0;
   const sync = await syncAutoSources(offerings, autoOn, market, !!serperKey).catch((e) => ({ error: String(e?.message ?? e) }));
+  const lists = await syncAutoSearches(offerings, autoOn, market, settings).catch((e) => ({ error: String(e?.message ?? e) }));
   const { data: allSources } = await db.from("opportunity_sources").select("*").eq("active", true);
   // only the sources that are due, the ones waiting longest first
   const age = (x: { last_fetched_at?: string | null }) => (x.last_fetched_at ? Date.now() - new Date(x.last_fetched_at).getTime() : Infinity);
@@ -931,7 +962,7 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
   await db.from("bot_settings").update({ finder_last_run: last }).eq("id", 1);
   return {
     added, leads: leadsMade, no_contact: waitingContact, require_contact: requireContact, ai_dismissed: aiDismissed, ai_rescued: aiRescued,
-    ai_used: !!ai, report, sync, prospects, enrich, sources_waiting: Math.max(0, dueSources.length - report.length),
+    ai_used: !!ai, report, sync, lists, prospects, enrich, sources_waiting: Math.max(0, dueSources.length - report.length),
   };
 }
 
@@ -1009,9 +1040,11 @@ async function handle(body: any, who: { role: "admin" | "rep" }): Promise<Respon
     if (body?.action === "run") return json(await run());
 
     if (body?.action === "sync") {
-      const { offerings, autoOn, market } = await loadBasics();
+      const { offerings, autoOn, market, settings } = await loadBasics();
       const { data: sk } = await db.from("app_secrets").select("secret").eq("name", "serper_key").maybeSingle();
-      return json(await syncAutoSources(offerings, autoOn, market, !!sk?.secret));
+      const sources = await syncAutoSources(offerings, autoOn, market, !!sk?.secret);
+      const lists = await syncAutoSearches(offerings, autoOn, market, settings).catch((e) => ({ error: String(e?.message ?? e) }));
+      return json({ ...sources, lists });
     }
 
     // "Find contact": look for the buyer's contact now (one opportunity, or the next few waiting)

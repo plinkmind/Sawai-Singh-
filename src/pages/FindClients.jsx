@@ -158,9 +158,11 @@ export default function FindClients() {
       </div>
       {error && <div className="error">{error}</div>}
 
+      <AutoLists settings={settings} searches={searches} isAdmin={isAdmin} onChanged={load} />
+
       <form className="card" onSubmit={add}>
-        <h2 className="card-title"><Search size={16} className="inline-icon" /> Add a list</h2>
-        <p className="small muted" style={{ marginTop: -6 }}>Optional. Lists real organisations of one kind in one place, reads each one&apos;s own website for its official email and phone, and checks the email works.</p>
+        <h2 className="card-title"><Search size={16} className="inline-icon" /> Add a list yourself</h2>
+        <p className="small muted" style={{ marginTop: -6 }}>Optional, on top of the automatic ones. Lists real organisations of one kind in one place, reads each one&apos;s own website for its official email and phone, and checks the email works.</p>
         <div className="list-form">
           <label className="field"><span>Who</span>
             <input value={form.query} placeholder="e.g. CBSE schools" onChange={(e) => setForm((f) => ({ ...f, query: e.target.value, keywords: f.provider === 'apollo' ? e.target.value : f.keywords }))} />
@@ -290,7 +292,7 @@ export default function FindClients() {
                 <div className="src-main">
                   <b>{s.provider === 'apollo' ? s.titles : s.query}{s.provider === 'apollo' && s.query ? ` at ${s.query}` : ''}{s.city ? ` in ${s.city}` : ''}</b>
                   <span className="small muted">
-                    {offerings.find((o) => o.id === s.offering_id)?.name ?? 'No offering'} · {providerName(s.provider, s)} · every {s.every_days} days{s.auto ? ' · from your Business profile' : ''}
+                    {offerings.find((o) => o.id === s.offering_id)?.name ?? 'No offering'} · {providerName(s.provider, s)} · every {s.every_days} days{s.auto ? ' · automatic, from your offerings' : ''}
                   </span>
                   <span className={`small ${s.last_error ? 'danger-text' : 'muted'}`}>
                     {s.last_error ? `Problem: ${s.last_error}` : s.last_run_at ? `Last search ${timeAgo(s.last_run_at)} · ${s.last_found ?? 0} new` : 'Not searched yet'}
@@ -397,5 +399,50 @@ function ImportList({ offerings }) {
         <button className="btn primary" onClick={go} disabled={busy || !rows.length}><Upload size={15} /> {busy ? 'Importing…' : `Import ${rows.length || ''}`}</button>
       </div>
     </details>
+  );
+}
+
+// The lists PlinkMind builds by itself from your offerings and market (supabase/functions/finder/autosearch.ts)
+function AutoLists({ settings, searches, isAdmin, onChanged }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const on = settings.auto_org_searches !== false;
+  const auto = searches.filter((s) => s.auto);
+  const by = auto.reduce((m, s) => { const k = s.provider === 'directory' ? directoryName(s.directory) : providerName(s.provider, s); m[k] = (m[k] ?? 0) + 1; return m; }, {});
+  const rebuild = async () => {
+    setBusy(true); setMsg('');
+    try {
+      const r = await invokeFn('finder', { action: 'sync' });
+      const l = r?.lists ?? {};
+      setMsg(l.skipped || l.error || `${l.total ?? 0} automatic lists${l.added ? `, ${l.added} new` : ''}${l.removed ? `, ${l.removed} no longer needed removed` : ''}.${l.note ? ` ${l.note}` : ''}`);
+    } catch (e) { setMsg(e.message); }
+    setBusy(false);
+    onChanged();
+  };
+  const toggle = async () => {
+    const { error } = await supabase.from('bot_settings').update({ auto_org_searches: !on }).eq('id', 1);
+    if (error) return setMsg(/auto_org_searches/.test(error.message) ? 'Run supabase/migrations/028_directories.sql in Supabase first.' : error.message);
+    await rebuild();
+  };
+  return (
+    <div className="card auto-lists">
+      <div className="card-head">
+        <h2 className="card-title" style={{ margin: 0 }}><Bot size={16} className="inline-icon" /> Automatic lists from your offerings</h2>
+        {isAdmin && <label className="switch" title={on ? 'Turn off' : 'Turn on'}><input type="checkbox" checked={on} onChange={toggle} aria-label="Automatic lists from your offerings" /></label>}
+      </div>
+      <p className="small muted" style={{ margin: '4px 0 8px' }}>
+        {on
+          ? <>For each offering, PlinkMind searches the customers who buy it (&quot;Who buys it&quot; in <Link className="link" to="/settings">Business profile</Link>) in your market: business directories for the US, Canada, Germany, UK, Australia and UAE, the free map for India, Google Maps elsewhere, and Apollo for decision makers. Rebuilt every hour when offerings, market or keys change; each list repeats every 1–2 weeks and new contacts go to Opportunities (and to Autopilot when it&apos;s on).</>
+          : 'Off: only the lists you add yourself run.'}
+      </p>
+      {on && (
+        <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          {Object.entries(by).map(([k, n]) => <span key={k} className="chip static">{k} · {n}</span>)}
+          {!auto.length && <span className="small muted">None yet: press Build now (or they appear within the hour).</span>}
+          {isAdmin && <button className="btn sm" onClick={rebuild} disabled={busy}><Search size={14} /> {busy ? 'Building…' : 'Build now'}</button>}
+        </div>
+      )}
+      {msg && <p className="small" style={{ marginBottom: 0 }}>{msg}</p>}
+    </div>
   );
 }
