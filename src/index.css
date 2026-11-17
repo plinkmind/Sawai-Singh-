@@ -993,3 +993,8 @@ details[open] > summary .fold-arrow { transform: rotate(180deg); }
 .filter-line { margin: -4px 0 10px; }
 .filter-line .link, .empty .link { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
 .load-more { display: flex; justify-content: center; margin: 12px 0 24px; }
+
+/* Organisation searches: business directory picker */
+.dir-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 10px 0 2px; }
+.dir-pick select { max-width: 360px; }
+.dir-pick small { flex-basis: 100%; }

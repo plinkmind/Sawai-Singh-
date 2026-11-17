@@ -47,6 +47,7 @@ import { fetchApi, type ApiConfig } from "./api.ts";
 import { parseFeed } from "./feeds.ts";
 import { aiCheck, extractBudget, extractDeadline, extractEmail, pdfLinks, readPdf } from "./smart.ts";
 import { loadAIConfig } from "./ai.ts";
+import { directoryById, directoryNames, ownWebsite } from "./directories.ts";
 import { apolloEmail, apolloSearch, buildProspect, checkEmail, domainOf, googlePlaces, hasUsableContact, isSendable, osmPlaces, type Prospect, serperPlaces } from "./prospects.ts";
 
 const cors = {
@@ -272,6 +273,7 @@ async function runProspectSearch(search: any) {
   const results: Found[] = [];
   let apolloUsed = 0;
   let apolloLeft: number | null = null;
+  let noSite = 0;
 
   if (provider === "apollo") {
     const apolloKey = key("apollo_key");
@@ -341,16 +343,39 @@ async function runProspectSearch(search: any) {
         });
       }));
     }
+  } else if (provider === "directory") {
+    // Business directories: names from Google's index of the directory → each business's own website → contacts
+    const d = directoryById(search.directory);
+    if (!d) throw new Error("Choose which business directory to search.");
+    const k = key("serper_key");
+    if (!k) throw new Error("Directory searches go through Google via Serper. Add your free Serper API key in Find clients → Keys.");
+    const started = Date.now();
+    const max = Math.min(30, Number(search.max_results) || 20);
+    const names = await directoryNames(k, d, String(search.query ?? ""), String(search.city ?? ""), max);
+    found = names.length;
+    // (stops looking up websites after ~100 s so the run stays inside Supabase's time limit; the rest come next run)
+    for (let i = 0; i < names.length && Date.now() - started < 100000; i += 4) {
+      await Promise.all(names.slice(i, i + 4).map(async (n) => {
+        const website = await ownWebsite(k, n.name, String(search.city ?? ""), d.gl).catch(() => null);
+        if (!website) { noSite++; return; }
+        const dedupe = `site:${domainOf(website)}`;
+        const { data: known } = await db.from("opportunities").select("id").eq("dedupe_key", dedupe).maybeSingle();
+        if (known) return;
+        fresh++;
+        const p = await buildProspect({ place_id: "", website }, { hunterKey, hunterLeft: hunter.left }).catch(() => null);
+        if (p && !p.note) results.push({ ...p, org_override: n.name, dedupe });
+      }));
+    }
   } else {
     let places;
     if (provider === "serper") {
       const k = key("serper_key");
       if (!k) throw new Error("Add your Serper API key in Find clients → Keys.");
-      places = await serperPlaces(k, text, Math.min(60, Number(search.max_results) || 20));
+      places = await serperPlaces(k, text, Math.min(60, Number(search.max_results) || 20), String(search.country || "in"));
     } else {
       const k = key("google_places_key");
       if (!k) throw new Error("Add your Google Places API key in Find clients → Keys.");
-      places = await googlePlaces(k, text, Math.min(60, Number(search.max_results) || 20));
+      places = await googlePlaces(k, text, Math.min(60, Number(search.max_results) || 20), String(search.country || "in"));
     }
     found = places.length;
     // organisations already found before are skipped (by place ID)
@@ -372,14 +397,14 @@ async function runProspectSearch(search: any) {
   const kept = requireContact ? results.filter(hasUsableContact) : results;
   const noContact = results.length - kept.length;
 
-  const providerName = provider === "serper" ? "Maps (Serper)" : provider === "osm" ? "OpenStreetMap" : "Google Maps";
+  const providerName = provider === "serper" ? "Maps (Serper)" : provider === "osm" ? "OpenStreetMap" : provider === "directory" ? (directoryById(search.directory)?.name ?? "Directory") : "Google Maps";
   const label = provider === "apollo"
     ? `Apollo · ${search.titles}${search.city ? ` · ${search.city}` : ""}`
     : `${providerName} · ${search.query}${search.city ? ` · ${search.city}` : ""}`;
   const rows = kept.map((r) => prospectRow(r, {
     label,
-    title: `${r.name}${search.city ? ` — ${search.city}` : ""}`,
-    summary: [r.description, provider === "apollo" ? `Contact: ${r.contact_name ?? ""}${r.contact_title ? `, ${r.contact_title}` : ""}.` : `Found by searching "${text}"${provider === "osm" ? " on OpenStreetMap" : ""}.`, r.phone && `Phone: ${r.phone}`].filter(Boolean).join(" "),
+    title: `${r.org_override || r.name}${search.city ? ` — ${search.city}` : ""}`,
+    summary: [r.description, provider === "apollo" ? `Contact: ${r.contact_name ?? ""}${r.contact_title ? `, ${r.contact_title}` : ""}.` : `Found by searching "${text}"${provider === "osm" ? " on OpenStreetMap" : provider === "directory" ? ` (listed on ${directoryById(search.directory)?.name ?? "a directory"}; contacts from their own website)` : ""}.`, r.phone && `Phone: ${r.phone}`].filter(Boolean).join(" "),
     offering_id: search.offering_id, auto: search.auto_email !== false, search_id: search.id, matched: String(search.query || search.titles || ""),
   }));
   let saved = 0;
@@ -390,7 +415,7 @@ async function runProspectSearch(search: any) {
   }
   return {
     found, new: fresh, saved, verified: kept.filter((r) => isSendable(r.email_status)).length, no_contact: noContact,
-    no_website: provider === "apollo" || provider === "osm" ? 0 : fresh - results.length,
+    no_website: provider === "apollo" || provider === "osm" ? 0 : provider === "directory" ? noSite : fresh - results.length,
     hunter_credits_used: Math.round((hunter.start - hunter.left.credits) * 10) / 10,
     hunter_credits_left: hunterKey ? Math.round(hunter.left.credits * 10) / 10 : null,
     apollo_credits_used: apolloUsed, apollo_credits_left: apolloLeft,

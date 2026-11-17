@@ -6,6 +6,7 @@ import { invokeFn } from '../components/AutopilotSettings';
 import { SecretField } from '../components/ChannelsSettings';
 
 import { ideasFor, onOpenStreetMap } from '../finder/setupPlan';
+import { COUNTRIES, DIRECTORIES, DIRECTORY_COUNTRIES, directoryName } from '../finder/directories';
 import { useTeam } from '../lib/team';
 
 const STATUS = {
@@ -23,16 +24,17 @@ export const EmailStatus = ({ status }) => (status && STATUS[status]
 // Where Find clients looks. OpenStreetMap is free with no key, so it's the default.
 export const PROVIDERS = [
   { value: 'osm', label: 'OpenStreetMap — free, no key needed', help: 'Public map of real organisations (schools, hospitals, hotels, builders, offices…) with their listed phone, email and website. Type a kind of organisation and a city.' },
+  { value: 'directory', label: 'Business directories — Yelp, Yellow Pages, BBB, Yell, Gelbe Seiten, True Local…', help: 'Finds businesses listed on the directory you choose (US, Canada, Germany, UK, Australia, UAE), then reads each one\'s own website for its email and phone. Needs the free Serper key below; about 1–2 Serper searches per business.' },
   { value: 'serper', label: 'Maps via Serper — free 2,500 searches, no card', help: 'Google Maps results through Serper.dev. Easiest to start.' },
   { value: 'google', label: 'Google Maps (Places API) — needs a card', help: 'Official Google API; free monthly allowance, then paid.' },
   { value: 'apollo', label: 'Apollo.io — decision makers by job title', help: 'Finds people like Principals or Hospital Administrators and reveals their work email (uses Apollo credits).' },
 ];
 const TITLE_IDEAS = ['Principal', 'Director', 'Administrator', 'Chairman', 'Head of Training', 'Marketing Head', 'Founder', 'CEO', 'Medical Superintendent'];
 
-export const providerName = (p) => PROVIDERS.find((x) => x.value === p)?.label.split(' — ')[0] ?? 'Google Maps';
+export const providerName = (p, s) => (p === 'directory' ? directoryName(s?.directory) : PROVIDERS.find((x) => x.value === p)?.label.split(' — ')[0] ?? 'Google Maps');
 
 // 'auto' = the app picks: the free map when it can list this kind of organisation, else Google Maps through your key
-const empty = { provider: 'auto', query: '', titles: '', keywords: '', city: '', offering_id: '', max_results: 20, every_days: 7, auto_email: true, active: true };
+const empty = { provider: 'auto', query: '', titles: '', keywords: '', city: '', offering_id: '', max_results: 20, every_days: 7, auto_email: true, active: true, directory: '', country: 'in' };
 
 // simple CSV reader (quoted cells, commas, new lines)
 function parseCsv(text) {
@@ -104,13 +106,20 @@ export default function FindClients() {
       if (!provider) return setError(`The free map can't list "${form.query.trim()}". Try a kind it knows (schools, colleges, hospitals, hotels, builders, architects, factories, government offices…), or save a Serper key under Keys below to search Google Maps for anything.`);
     }
     if (apollo && !form.titles.trim()) return setError('Write the job titles to find, e.g. Principal, Director.');
+    if (provider === 'directory' && !form.directory) return setError('Choose which directory to search.');
+    if (provider === 'directory' && !has.serper_key) return setError('Directory searches need the free Serper API key. Save it under Keys at the bottom of this page first.');
+    const { directory, country, ...rest } = form;
+    // directory / country only when used (so this still works before 028_directories.sql is run)
+    const where = provider === 'directory'
+      ? { directory, country: DIRECTORIES.find((d) => d.id === directory)?.gl ?? 'us', max_results: Math.min(30, form.max_results) }
+      : (provider === 'serper' || provider === 'google') && country !== 'in' ? { country } : {};
     const { data, error: err } = await supabase.from('prospect_searches')
       .insert({
-        ...form, provider, query: form.query.trim() || null, titles: form.titles.trim() || null, keywords: form.keywords.trim() || null,
+        ...rest, ...where, provider, query: form.query.trim() || null, titles: form.titles.trim() || null, keywords: form.keywords.trim() || null,
         city: form.city.trim() || null, offering_id: form.offering_id || null,
       }).select().single();
-    if (err) return setError(err.message);
-    setForm((f) => ({ ...empty, offering_id: f.offering_id, city: f.city }));
+    if (err) return setError(/directory|country/.test(err.message) ? 'Run supabase/migrations/028_directories.sql in Supabase first.' : err.message);
+    setForm((f) => ({ ...empty, offering_id: f.offering_id, city: f.city, provider: f.provider, directory: f.directory, country: f.country }));
     await load();
     run(data);
   };
@@ -157,7 +166,7 @@ export default function FindClients() {
             <input value={form.query} placeholder="e.g. CBSE schools" onChange={(e) => setForm((f) => ({ ...f, query: e.target.value, keywords: f.provider === 'apollo' ? e.target.value : f.keywords }))} />
           </label>
           <label className="field"><span>Where</span>
-            <input value={form.city} placeholder="City or state, e.g. Jaipur" onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))} />
+            <input value={form.city} placeholder={form.provider === 'directory' || form.country !== 'in' ? 'City, e.g. Toronto' : 'City or state, e.g. Jaipur'} onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))} />
           </label>
           <label className="field"><span>For which offering</span>
             <select value={form.offering_id} onChange={(e) => setForm((f) => ({ ...f, offering_id: e.target.value }))}>
@@ -172,6 +181,19 @@ export default function FindClients() {
             <button type="button" key={q} className={`chip ${form.query === q ? 'on' : ''}`} onClick={() => setForm((f) => ({ ...f, query: q }))}>{q}</button>
           ))}
         </div>
+        <div className="dir-pick">
+          <span className="small muted">Search a business directory:</span>
+          <select value={form.provider === 'directory' ? form.directory : ''} aria-label="Business directory"
+            onChange={(e) => setForm((f) => (e.target.value ? { ...f, provider: 'directory', directory: e.target.value } : { ...f, provider: 'auto', directory: '' }))}>
+            <option value="">No — use the map (India and more)</option>
+            {DIRECTORY_COUNTRIES.map((c) => (
+              <optgroup key={c} label={c}>
+                {DIRECTORIES.filter((d) => d.country === c).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </optgroup>
+            ))}
+          </select>
+          {form.provider === 'directory' && <small className="muted">e.g. Who: <i>dentists</i>, Where: <i>Toronto</i>. Contacts come from each business&apos;s own website, not from the directory.</small>}
+        </div>
         <details className="src-more">
           <summary><ChevronDown size={14} className="fold-arrow" /> More options</summary>
           <div className="form-grid" style={{ marginTop: 10 }}>
@@ -182,6 +204,23 @@ export default function FindClients() {
               </select>
               <small className="muted">{PROVIDERS.find((p) => p.value === form.provider)?.help}</small>
             </label>
+            {form.provider === 'directory' && (
+              <label className="field" style={{ gridColumn: '1 / -1' }}><span>Directory</span>
+                <select value={form.directory} onChange={(e) => setForm((f) => ({ ...f, directory: e.target.value }))}>
+                  <option value="">Choose…</option>
+                  {DIRECTORY_COUNTRIES.map((c) => (
+                    <optgroup key={c} label={c}>{DIRECTORIES.filter((d) => d.country === c).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</optgroup>
+                  ))}
+                </select>
+              </label>
+            )}
+            {(form.provider === 'serper' || form.provider === 'google') && (
+              <label className="field"><span>Country</span>
+                <select value={form.country} onChange={(e) => setForm((f) => ({ ...f, country: e.target.value }))}>
+                  {COUNTRIES.map((c) => <option key={c.gl} value={c.gl}>{c.name}</option>)}
+                </select>
+              </label>
+            )}
             {form.provider === 'apollo' && (
               <label className="field" style={{ gridColumn: '1 / -1' }}><span>Job titles (comma between)</span>
                 <input value={form.titles} placeholder="e.g. Principal, Director" onChange={(e) => setForm((f) => ({ ...f, titles: e.target.value }))} />
@@ -194,7 +233,7 @@ export default function FindClients() {
             )}
             <label className="field"><span>How many per search</span>
               <select value={form.max_results} onChange={(e) => setForm((f) => ({ ...f, max_results: Number(e.target.value) }))}>
-                <option value={20}>20</option><option value={40}>40</option><option value={60}>60</option>
+                <option value={20}>20</option>{form.provider === 'directory' ? <option value={30}>30</option> : <><option value={40}>40</option><option value={60}>60</option></>}
               </select>
             </label>
             <label className="field"><span>Look again for new ones every</span>
@@ -214,7 +253,7 @@ export default function FindClients() {
         <div className="card">
           <h2 className="card-title">Results for &quot;{result.search.query}{result.search.city ? ` in ${result.search.city}` : ''}&quot;</h2>
           <p className="small">
-            {providerName(result.search.provider)} found <b>{result.found}</b> · new <b>{result.new}</b> · saved <b>{result.saved}</b> · with a working email <b>{result.verified}</b>
+            {providerName(result.search.provider, result.search)} found <b>{result.found}</b> · new <b>{result.new}</b> · saved <b>{result.saved}</b> · with a working email <b>{result.verified}</b>
             {result.no_contact ? ` · ${result.no_contact} without an email or phone (not saved)` : ''}
             {result.no_website ? ` · ${result.no_website} without a website (skipped)` : ''}
             {result.hunter_credits_left !== null && result.hunter_credits_left !== undefined ? ` · Hunter credits left this month: ${result.hunter_credits_left}` : ''}
@@ -251,7 +290,7 @@ export default function FindClients() {
                 <div className="src-main">
                   <b>{s.provider === 'apollo' ? s.titles : s.query}{s.provider === 'apollo' && s.query ? ` at ${s.query}` : ''}{s.city ? ` in ${s.city}` : ''}</b>
                   <span className="small muted">
-                    {offerings.find((o) => o.id === s.offering_id)?.name ?? 'No offering'} · {providerName(s.provider)} · every {s.every_days} days{s.auto ? ' · from your Business profile' : ''}
+                    {offerings.find((o) => o.id === s.offering_id)?.name ?? 'No offering'} · {providerName(s.provider, s)} · every {s.every_days} days{s.auto ? ' · from your Business profile' : ''}
                   </span>
                   <span className={`small ${s.last_error ? 'danger-text' : 'muted'}`}>
                     {s.last_error ? `Problem: ${s.last_error}` : s.last_run_at ? `Last search ${timeAgo(s.last_run_at)} · ${s.last_found ?? 0} new` : 'Not searched yet'}

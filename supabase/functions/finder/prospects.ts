@@ -19,7 +19,7 @@ export const domainOf = (u: string) => { try { return new URL(u).hostname.replac
 const FREE_MAIL = /^(gmail|yahoo|ymail|rediffmail|hotmail|outlook|live|icloud|aol|proton|protonmail|zoho)\./i;
 
 // ───────────── 1. Google Maps (Places API, Text Search) ─────────────
-export async function googlePlaces(key: string, textQuery: string, max: number): Promise<Place[]> {
+export async function googlePlaces(key: string, textQuery: string, max: number, region = "IN"): Promise<Place[]> {
   const out: Place[] = [];
   let pageToken: string | undefined;
   for (let page = 0; page < 3 && out.length < max; page++) {
@@ -31,7 +31,7 @@ export async function googlePlaces(key: string, textQuery: string, max: number):
         // only what we need: the ID (we may keep it) and the website (to read their own contact page)
         "X-Goog-FieldMask": "places.id,places.websiteUri,places.businessStatus,nextPageToken",
       },
-      body: JSON.stringify({ textQuery, pageSize: Math.min(20, max - out.length), regionCode: "IN", languageCode: "en", ...(pageToken ? { pageToken } : {}) }),
+      body: JSON.stringify({ textQuery, pageSize: Math.min(20, max - out.length), regionCode: region.toUpperCase(), languageCode: "en", ...(pageToken ? { pageToken } : {}) }),
       signal: AbortSignal.timeout(20000),
     });
     const j = await res.json().catch(() => ({}));
@@ -67,6 +67,16 @@ export function findEmails(html: string): string[] {
 export function findPhones(html: string): string[] {
   const text = cleanText(html.replace(/<[^>]+>/g, " "));
   const out = new Set<string>();
+  // tel: links work in every country ("tel:+1 416 555 0100", "tel:+49 30 1234567", "tel:+971 4 123 4567")
+  for (const m of html.matchAll(/href\s*=\s*["']tel:([^"']+)["']/gi)) {
+    const d = decodeURIComponent(m[1]).replace(/[^\d+]/g, "");
+    if (d.replace(/\D/g, "").length >= 8) out.add(d);
+  }
+  // numbers written with a country code: +1 (416) 555-0100, +44 20 7946 0958, +971 4 123 4567
+  for (const m of text.matchAll(/\+(?:1|2\d|3\d|4\d|5\d|6\d|7|8\d|9\d{1,2})[\s.\-()]*\d[\d\s.\-()]{6,16}\d/g)) {
+    const d = m[0].replace(/[^\d+]/g, "");
+    if (d.length >= 10 && d.length <= 16 && !d.startsWith("+91")) out.add(d);
+  }
   for (const m of text.matchAll(/(?:\+91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}\b|(?:\+91[\s-]?|0)\d{2,4}[\s-]?\d{6,8}\b/g)) {
     const d = m[0].replace(/[^\d+]/g, "");
     if (d.replace(/\D/g, "").length >= 10) out.add(d);
@@ -190,13 +200,13 @@ export async function buildProspect(place: Place, opts: { hunterKey?: string | n
 export const isSendable = (status: string | null | undefined) => status === "verified" || status === "domain_ok";
 
 // ───────────── Serper.dev: Google Maps results without a Google billing account ─────────────
-export async function serperPlaces(key: string, q: string, max: number): Promise<Place[]> {
+export async function serperPlaces(key: string, q: string, max: number, gl = "in"): Promise<Place[]> {
   const out: Place[] = [];
   for (let page = 1; page <= 3 && out.length < max; page++) {
     const res = await fetch("https://google.serper.dev/places", {
       method: "POST",
       headers: { "X-API-KEY": key, "content-type": "application/json" },
-      body: JSON.stringify({ q, gl: "in", hl: "en", page }),
+      body: JSON.stringify({ q, gl: gl.toLowerCase(), hl: "en", page }),
       signal: AbortSignal.timeout(20000),
     });
     const j = await res.json().catch(() => ({}));

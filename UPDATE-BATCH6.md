@@ -185,3 +185,23 @@ Not tried against the live WhatsApp API from here: press **Send now** once after
 1. `node scripts/sync-shared.mjs` then `supabase functions deploy chat notify`
 2. Push the app: `git add -A && git commit -m "Opportunity filters, chatbot and agent health" && git push`
 3. Automation → Agents → Health Monitor → **Check now**. The chatbot numbers fill in as new chats come in (questions it couldn't answer are recorded from now on).
+
+## 10. Business directories and other countries in Organisation searches
+
+**What changed**
+- Organisation searches can now search these directories: Yelp (US, Canada, UK, Australia), Yellow Pages (US), BBB, YellowPages.ca, Canada411, 411.ca, Gelbe Seiten, Das Örtliche, wlw.de, Yell, Thomson Local, FreeIndex, Scoot, True Local, Yellow Pages Australia, dLook, Yellow Pages UAE, Emirates Business Directory.
+- **How it works:** Google (through your Serper key) is asked which businesses are listed on that directory for "who + city". Only the business **name** is kept. Then the business's own website is found and its email and phone are read from there, and the email is checked. Nothing is copied from the directory itself.
+- **DMCC is not included.** Its directory page forbids using it for email or phone marketing. To reach DMCC companies, use a map search instead (Who: "trading companies", Where: "JLT Dubai", Country: United Arab Emirates).
+- Map searches through Serper or Google now have a **Country** choice (More options), so they work outside India too. Phone numbers are now found in any country's format.
+- **Cost:** about 1–2 Serper searches per business (20 businesses ≈ 25–45 searches). The free Serper plan has 2,500. A directory search is capped at 30 businesses per run; the rest come on the next run.
+
+**Deploy**
+1. Supabase → SQL editor: run `supabase/migrations/028_directories.sql`.
+2. `node scripts/sync-shared.mjs` then `supabase functions deploy finder`
+3. Push the app: `git add -A && git commit -m "Business directories in organisation searches" && git push`
+
+**Use it**
+1. Automation → Organisation searches → Keys (bottom): save your **Serper API key** (serper.dev, free, no card).
+2. In **Add a list**: Who = e.g. `dentists`, Where = e.g. `Toronto`, choose the offering.
+3. **Search a business directory** → pick one (grouped by country) → **Add and search**.
+4. Results appear on the page and in Opportunities. The search repeats every week (More options to change).
