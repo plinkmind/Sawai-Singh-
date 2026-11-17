@@ -52,3 +52,64 @@ test('fixes only what is safe, and only the right rows', () => {
   // what it fixed doesn't lower the score
   assert.equal(healthScore(f.filter((x) => x.fix)), 100);
 });
+
+// ── where the chatbot loses visitors ──
+import { chatFunnel, agentBoard } from '../supabase/functions/notify/health.ts';
+const chat = (over = {}) => ({ id: Math.random().toString(36).slice(2), channel: 'website', status: 'bot', last_message_at: ago(3),
+  visitor_msgs: 3, has_contact: false, booked: false, step: 'menu', unknown: 0, ai_turns: 0, unanswered: [], ...over });
+
+test('the chatbot funnel counts chats, contacts, calls and where people left', () => {
+  const rows = [
+    chat({ has_contact: true, booked: true }), chat({ has_contact: true }),
+    chat({ step: 'ask_contact' }), chat({ step: 'ask_contact' }), chat({ step: 'ask_time', has_contact: true }),
+    chat({ visitor_msgs: 1 }), chat({ step: 'ask_contact', last_message_at: ago(0.1) }),   // still typing: not counted as left
+  ];
+  const f = chatFunnel(rows, NOW);
+  assert.deepEqual([f.chats, f.contact, f.booked, f.leftTotal, f.topLeft, f.oneAndDone], [7, 3, 1, 3, 'ask_contact', 1]);
+});
+
+test('reports why the chatbot is not converting', () => {
+  const rows = Array.from({ length: 12 }, () => chat({ step: 'ask_contact', unknown: 2, unanswered: ['do you install in Pune?'] }));
+  const f = healthCheck(healthy({ chats: rows, aiFailures: { count: 4, last: 'Chatbot AI failed: 401 invalid api key' } }));
+  const by = Object.fromEntries(f.map((x) => [x.id, x]));
+  assert.equal(by.chat_no_leads.level, 'problem');
+  assert.match(by.chat_no_leads.detail, /phone number or email/);
+  assert.match(by.chat_booking_dropoff.detail, /FAQs with prices/);
+  assert.match(by.chat_not_understood.detail, /do you install in Pune\?/);
+  assert.match(by.ai_failing.detail, /401 invalid api key/);
+  assert.ok(f.every((x) => !x.fix));                      // advice only; it changes nothing in the chat
+  // a handful of chats is too few to judge
+  assert.ok(!healthCheck(healthy({ chats: rows.slice(0, 3) })).some((x) => x.id.startsWith('chat_')));
+});
+
+// ── how each agent is working ──
+test('every agent gets a state: working, behind, failing or waiting', () => {
+  const t = (agent, status, h, error = null) => ({ agent, status, created_at: ago(h), finished_at: status === 'queued' ? null : ago(h), error });
+  const s = healthy({
+    agents: [
+      { kind: 'sales_rep', status: 'active' }, { kind: 'web_scout', status: 'active' },
+      { kind: 'lead_qualifier', status: 'active' }, { kind: 'opportunity_finder', status: 'active', waiting_for: 'Add what you sell' },
+      { kind: 'sales_manager', status: 'active', paused: true },
+    ],
+    tasks: [t('sales_rep', 'done', 0.1), t('web_scout', 'failed', 1, 'Serper: 403'), t('web_scout', 'failed', 2, 'Serper: 403'), t('web_scout', 'done', 3),
+      t('lead_qualifier', 'done', 20)],
+  });
+  const b = Object.fromEntries(agentBoard(s).map((a) => [a.kind, a]));
+  assert.equal(b.sales_rep.state, 'ok');
+  assert.equal(b.web_scout.state, 'failing');
+  assert.match(b.web_scout.note, /2 of 3 runs failed: Serper: 403/);
+  assert.equal(b.lead_qualifier.state, 'late');            // every 3 hours, last ran 20 hours ago
+  assert.equal(b.opportunity_finder.state, 'waiting');
+  assert.equal(b.sales_manager.state, 'paused');
+  const ids = healthCheck(s).map((x) => x.id);
+  for (const id of ['agent_failing_web_scout', 'agent_late_lead_qualifier', 'agent_waiting_opportunity_finder']) assert.ok(ids.includes(id), id);
+  // when the whole schedule is down, one finding says so instead of one per agent
+  assert.ok(!healthCheck({ ...s, lastFinished: ago(5) }).some((x) => x.id.startsWith('agent_late_')));
+});
+
+test('notices an agent that works but achieves nothing', () => {
+  const runs = Array.from({ length: 7 }, (_, i) => ({ agent: 'opportunity_finder', status: 'done', created_at: ago(i * 5), finished_at: ago(i * 5), error: null }));
+  const ids = healthCheck(healthy({ tasks: runs, newOpps3d: 0, waitingMatches: 5 })).map((x) => x.id);
+  assert.ok(ids.includes('finder_dry'));
+  assert.ok(ids.includes('sales_rep_idle'));
+});

@@ -166,3 +166,22 @@ Not tried against the live WhatsApp API from here: press **Send now** once after
    ```
 3. Push the app (Vercel redeploys): `git add -A && git commit -m "Admin-only automation, clear data, chatbot, health monitor" && git push`
 4. Automation → Agents → Health Monitor → **Check now**.
+
+## 9. Opportunity filters fixed; Health Monitor watches the chatbot and every agent
+
+**What changed**
+- **Opportunities filters work on everything.** Any match / 30% / 50% / 70% / 85%, the offering filter, "Only with email or phone" and search used to look only at the first 200 opportunities already on screen. They now filter in the database, so they cover all of them, with **Show more** at the bottom.
+- **A search box on the Opportunities page** (title, organisation, source, summary, email), with an ✕ to clear it, plus a line showing how many match and how many are in the other tabs, and **Clear filters**. Download CSV uses the same filters and search.
+- **Health Monitor: chatbot conversion.** For the last 7 days it shows chats → kept talking → left phone or email → booked a call, and reports:
+  - nobody left a contact, or contacts but no calls
+  - where people leave while booking (name, phone/email, organisation or call times), with what to change
+  - how much the bot couldn't answer, with example questions to add as FAQs
+  - the AI model failing (wrong key, no credit), so the bot fell back to its menu
+  - most visitors writing once and leaving
+  These are advice only; it changes nothing in your chats.
+- **Health Monitor: every agent.** A table of all 9 agents: Working, Behind, Failing, Waiting for you, Paused. It reports an agent that fails more than it works, one that's behind schedule, one waiting for you, the Opportunity Finder searching without finding anything new, and the Sales Rep not writing to strong matches that have an email.
+
+**Deploy** (no new SQL)
+1. `node scripts/sync-shared.mjs` then `supabase functions deploy chat notify`
+2. Push the app: `git add -A && git commit -m "Opportunity filters, chatbot and agent health" && git push`
+3. Automation → Agents → Health Monitor → **Check now**. The chatbot numbers fill in as new chats come in (questions it couldn't answer are recorded from now on).

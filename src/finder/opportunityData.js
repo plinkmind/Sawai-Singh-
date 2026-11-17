@@ -60,7 +60,7 @@ async function fetchPaged(buildQuery) {
  *   { scope: 'all' }                             → every tab (deleted ones excluded)
  * contactOnly keeps only rows with an email or a phone number.
  */
-export async function fetchForExport({ scope, tab, offeringId, minScore = 0, ids = [], contactOnly = false }) {
+export async function fetchForExport({ scope, tab, offeringId, minScore = 0, ids = [], contactOnly = false, search = '' }) {
   const base = () => {
     let q = supabase.from('opportunities').select('*');
     if (contactOnly) q = q.or('contact_email.not.is.null,contact_phone.not.is.null');
@@ -88,6 +88,9 @@ export async function fetchForExport({ scope, tab, offeringId, minScore = 0, ids
 
   // empty strings count as "no contact" too
   if (contactOnly) rows = rows.filter((o) => (o.contact_email ?? '').trim() || (o.contact_phone ?? '').trim());
+  // the search box (same fields as on the page)
+  const word = scope === 'tab' ? String(search).trim().toLowerCase() : '';
+  if (word) rows = rows.filter((o) => [o.title, o.org_name, o.source_name, o.summary, o.contact_email].some((v) => String(v ?? '').toLowerCase().includes(word)));
   return rows.sort((a, b) => b.match_score - a.match_score || new Date(b.created_at) - new Date(a.created_at));
 }
 

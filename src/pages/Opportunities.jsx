@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Radar, RefreshCw, Mail, ExternalLink, Copy, Check, X, Plus, Pencil, Trash2, FlaskConical, CheckCircle2, Ban,
   Phone, AtSign, Info, Sparkles, Pause, Play, ChevronDown, Plug, Globe, KeyRound, Bot, MessageSquare, Trash, Target,
@@ -172,21 +172,62 @@ export default function Opportunities() {
   // everything relevant is shown; tick the box to see only the ones you can contact right now
   const [contactOnly, setContactOnly] = useState(false);
   const [finding, setFinding] = useState('');
-  const [params] = useSearchParams();
-  const q = (params.get('q') ?? '').trim().toLowerCase(); // from the search box in the top bar
+  const [params, setParams] = useSearchParams();
+  const q = (params.get('q') ?? '').trim(); // from the search box here, or the one in the top bar
+  const [term, setTerm] = useState(q);
+  const [total, setTotal] = useState(0);
+  const [hiddenNoContact, setHidden] = useState(0);
+  const [more, setMore] = useState(false);
+  const shownRef = useRef(0);
+  useEffect(() => { setTerm(q); }, [q]);
+  // typing in the search box updates the address (so it can be cleared, shared or bookmarked)
+  useEffect(() => {
+    if (term.trim() === q) return undefined;
+    const t = setTimeout(() => setParams((p) => { const n = new URLSearchParams(p); if (term.trim()) n.set('q', term.trim()); else n.delete('q'); return n; }, { replace: true }), 350);
+    return () => clearTimeout(t);
+  }, [term]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const flash = (t) => { setNotice(t); setTimeout(() => setNotice(''), 5000); };
 
-  const load = async () => {
-    setLoading(true);
-    const { data, error } = await tabQuery(supabase.from('opportunities').select('*'), tab)
-      .order(tab === 'new' ? 'match_score' : tab === 'bot' ? 'bot_last_at' : 'created_at', { ascending: false }).order('created_at', { ascending: false }).limit(200);
+  // The filters run in the database, so they cover every opportunity (not only the first page).
+  const filtered = (query, t, { withContact = contactOnly } = {}) => {
+    // the Contacted tab has its own "or"; it joins the others below so the request has only one
+    let x = t === 'contacted' ? query.eq('status', 'contacted') : tabQuery(query, t);
+    if (offFilter) x = x.eq('offering_id', offFilter);
+    if (minScore > 0) x = x.gte('match_score', minScore);
+    const word = q.replace(/[%,()*\\:"]/g, ' ').replace(/\s+/g, ' ').trim();
+    const conds = t === 'contacted' ? ['or(bot_stage.is.null,bot_stage.eq.lead,bot_stage.eq.no_email)'] : [];
+    if (word) conds.push(`or(title.ilike.%${word}%,org_name.ilike.%${word}%,source_name.ilike.%${word}%,summary.ilike.%${word}%,contact_email.ilike.%${word}%)`);
+    if (withContact) conds.push('or(contact_email.ilike.%@%,contact_phone.ilike.%_%)');
+    if (conds.length === 1) x = x.or(conds[0].slice(3, -1));
+    if (conds.length > 1) x = x.or(`and(${conds.join(',')})`);
+    return x;
+  };
+  const PAGE = 100;
+
+  const load = async (append = false) => {
+    if (!append) setLoading(true);
+    const from = append ? rows.length : 0;
+    const size = append ? PAGE : Math.max(PAGE, shownRef.current);
+    const { data, error } = await filtered(supabase.from('opportunities').select('*'), tab)
+      .order(tab === 'new' ? 'match_score' : tab === 'bot' ? 'bot_last_at' : 'created_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false })
+      .range(from, from + size - 1);
     if (error) setError(error.message.includes('opportunities') ? 'Run supabase/migrations/005_finder_calls.sql in Supabase first.' : error.message);
-    setRows(data ?? []);
-    setSelected(new Set());
+    else setError('');
+    const next = append ? [...rows, ...(data ?? [])] : data ?? [];
+    setRows(next);
+    shownRef.current = next.length;
+    setMore((data ?? []).length === size);
+    if (!append) setSelected(new Set());
     const keys = ['new', 'bot', 'contacted', 'waste', 'dismissed'];
-    const res = await Promise.all(keys.map((k) => tabQuery(supabase.from('opportunities').select('id', { count: 'exact', head: true }), k)));
-    setCounts(Object.fromEntries(keys.map((k, i) => [k, res[i].count ?? 0])));
+    const res = await Promise.all(keys.map((k) => filtered(supabase.from('opportunities').select('id', { count: 'exact', head: true }), k)));
+    const c = Object.fromEntries(keys.map((k, i) => [k, res[i].count ?? 0]));
+    setCounts(c);
+    setTotal(c[tab] ?? next.length);
+    if (contactOnly) {
+      const all = await filtered(supabase.from('opportunities').select('id', { count: 'exact', head: true }), tab, { withContact: false });
+      setHidden(Math.max(0, (all.count ?? 0) - (c[tab] ?? 0)));
+    } else setHidden(0);
     setLoading(false);
   };
 
@@ -196,7 +237,7 @@ export default function Opportunities() {
       setSettings(data ?? {});
     });
   }, []);
-  useEffect(() => { load(); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { shownRef.current = 0; load(); }, [tab, offFilter, minScore, contactOnly, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the bot works in the background: refresh when it changes something
   useEffect(() => {
@@ -205,7 +246,7 @@ export default function Opportunities() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'opportunities' }, () => { clearTimeout(t); t = setTimeout(load, 1500); })
       .subscribe();
     return () => { clearTimeout(t); supabase.removeChannel(ch); };
-  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, offFilter, minScore, contactOnly, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const notWaste = async (o) => {
     await supabase.from('opportunities').update({ status: 'contacted', bot_stage: 'human', waste_reason: null }).eq('id', o.id);
@@ -314,13 +355,9 @@ export default function Opportunities() {
     load();
   };
 
-  const hasContact = (o) => !!((o.contact_email ?? '').trim() || (o.contact_phone ?? '').trim());
-  const shown = useMemo(
-    () => rows.filter((o) => (!offFilter || o.offering_id === offFilter) && o.match_score >= minScore && (!contactOnly || hasContact(o))
-      && (!q || `${o.title} ${o.org_name ?? ''} ${o.source_name ?? ''}`.toLowerCase().includes(q))),
-    [rows, offFilter, minScore, contactOnly, q],
-  );
-  const hiddenNoContact = contactOnly ? rows.filter((o) => !hasContact(o)).length : 0;
+  const shown = rows;
+  const filtersOn = !!(offFilter || minScore > 0 || contactOnly || q);
+  const clearFilters = () => { setOffFilter(''); setMinScore(0); setContactOnly(false); setTerm(''); };
 
   return (
     <div className="page">
@@ -364,14 +401,21 @@ export default function Opportunities() {
       {error && <div className="error">{error}</div>}
 
       <div className="toolbar">
+        <label className="opp-search">
+          <Search size={15} />
+          <input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="Search title, organisation, source…" aria-label="Search opportunities" />
+          {term && <button type="button" className="icon-btn" onClick={() => setTerm('')} aria-label="Clear search"><X size={14} /></button>}
+        </label>
         <select value={offFilter} onChange={(e) => setOffFilter(e.target.value)}>
           <option value="">All offerings</option>
           {offerings.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
         </select>
         <select value={minScore} onChange={(e) => setMinScore(Number(e.target.value))}>
-          <option value={0}>Any match</option>
+          <option value={0}>Any match %</option>
+          <option value={30}>30%+ match</option>
           <option value={50}>50%+ match</option>
           <option value={70}>70%+ match</option>
+          <option value={85}>85%+ match</option>
         </select>
         <label className="check contact-only" title="Hide opportunities that have no email and no phone number">
           <input type="checkbox" checked={contactOnly} onChange={(e) => setContactOnly(e.target.checked)} />
@@ -394,9 +438,16 @@ export default function Opportunities() {
           <button className="btn sm ghost" onClick={() => setSelected(new Set())}>Clear</button>
         </div>
       )}
+      {!loading && filtersOn && (
+        <p className="small muted filter-line">
+          {total} {total === 1 ? 'opportunity matches' : 'opportunities match'} in this tab
+          {Object.entries(counts).some(([k, n]) => k !== tab && n > 0) && <> · also {Object.entries(counts).filter(([k, n]) => k !== tab && n > 0).map(([k, n]) => `${n} in ${LIST_TABS.find((t) => t.key === k)?.label}`).join(', ')}</>}
+          {' · '}<button type="button" className="link" onClick={clearFilters}>Clear filters</button>
+        </p>
+      )}
       {loading ? <p className="muted">Loading…</p> : shown.length === 0 ? (
         <div className="empty">
-          {tab === 'new'
+          {filtersOn ? <>Nothing matches these filters in this tab. <button type="button" className="link" onClick={clearFilters}>Clear filters</button></> : tab === 'new'
             ? <>No new opportunities{contactOnly && hiddenNoContact ? ' with contact details' : ''} yet. Add what you sell in <Link className="link" to="/settings">Settings → Business profile</Link>, then click <b>Find now</b>.</>
             : tab === 'bot' ? 'The bot is not talking with anyone right now. Turn on Autopilot in Bot knowledge.'
             : tab === 'waste' ? 'Nothing in Waste. People who say no, or never reply, land here.'
@@ -408,6 +459,9 @@ export default function Opportunities() {
           onRestore={(x) => setStatus(x, 'new')} onBlock={block} onNotWaste={notWaste} onFindContact={findContact} finding={finding}
           selected={selected.has(o.id)} onSelect={toggle} />
       ))}
+      {!loading && more && (
+        <div className="load-more"><button className="btn" onClick={() => load(true)}>Show more ({Math.max(0, total - rows.length)} left)</button></div>
+      )}
 
 
       {exporting && (
@@ -416,6 +470,7 @@ export default function Opportunities() {
           offeringId={offFilter}
           offeringName={offerings.find((x) => x.id === offFilter)?.name}
           minScore={minScore}
+          search={q}
           selectedIds={[...selected]}
           shownCount={shown.length}
           context={{ offerings, settings, yourName: readName() }}

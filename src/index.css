@@ -966,3 +966,30 @@ details[open] > summary .fold-arrow { transform: rotate(180deg); }
 .clear-list li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .danger-card .btn.danger { background: #b91c1c; color: #fff; border-color: transparent; }
 .danger-card .btn.danger:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Health Monitor: chatbot funnel and agents */
+.health-block { margin: 14px 0 4px; }
+.hfunnel { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.hfunnel-step { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--bg-soft, #f6f5fb); position: relative; }
+.hfunnel-step b { font-size: 20px; }
+.hfunnel-pct { position: absolute; top: 10px; right: 12px; color: var(--muted, #6b6b80); }
+.agent-health { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.agent-health li { display: grid; grid-template-columns: 120px 200px 1fr auto; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border, #eee); }
+.agent-health li:last-child { border-bottom: 0; }
+.ah-state { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; justify-self: start; background: #eef7f1; color: #1d7a45; }
+.ah-state.late, .ah-state.waiting { background: #fff4e0; color: #9a5b00; }
+.ah-state.failing { background: #fdecec; color: #b42318; }
+.ah-state.paused, .ah-state.off { background: #f1f1f4; color: #5c5c6e; }
+@media (max-width: 720px) {
+  .hfunnel { grid-template-columns: repeat(2, 1fr); }
+  .agent-health li { grid-template-columns: 110px 1fr; }
+  .agent-health li > .small { grid-column: 1 / -1; }
+}
+
+/* Opportunities: search box and filter line */
+.opp-search { display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--border, #e3e3ea); border-radius: 10px; background: #fff; min-width: 240px; flex: 1 1 240px; max-width: 360px; }
+.opp-search input { border: 0; outline: 0; padding: 8px 0; flex: 1; background: transparent; font: inherit; }
+.opp-search .icon-btn { border: 0; background: none; cursor: pointer; color: var(--muted, #6b6b80); padding: 2px; display: inline-flex; }
+.filter-line { margin: -4px 0 10px; }
+.filter-line .link, .empty .link { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
+.load-more { display: flex; justify-content: center; margin: 12px 0 24px; }

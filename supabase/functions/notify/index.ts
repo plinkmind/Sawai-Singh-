@@ -17,7 +17,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, withCors } from "./security.ts";
 import { requireOrgId, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { runAgentTask, type TaskHandler } from "./tasks.ts";
-import { type Finding, healthCheck, healthScore, type Snapshot } from "./health.ts";
+import { agentBoard, chatFunnel, type ChatRow, type Finding, healthCheck, healthScore, type Snapshot, type TaskRow } from "./health.ts";
 import { briefDue, briefText, type DayStats, istClock, managerItems, oneLine, type PipelineData, scoreAdvice, sourceVerdicts, waNumber } from "./briefing.ts";
 
 const DAY = 86400000;
@@ -481,7 +481,7 @@ async function healthSnapshot(now: number): Promise<Snapshot> {
     plain.from("organizations").select("agents_state").eq("id", requireOrgId()).maybeSingle(),
     getSettings(),
     db.from("offerings").select("id", { count: "exact", head: true }).eq("active", true),
-    db.from("agents").select("kind, status, last_error, last_error_at, last_activity_at, paused"),
+    db.from("agents").select("kind, status, last_error, last_error_at, last_activity_at, paused, every_minutes, waiting_for"),
     db.from("agent_tasks").select("id", { count: "exact", head: true }).eq("status", "running").lt("locked_at", ago(20 * 60000)),
     db.from("agent_tasks").select("finished_at").in("status", ["done", "failed"]).not("finished_at", "is", null).order("finished_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("websites").select("status, last_crawled_at, created_at, last_error").maybeSingle(),
@@ -505,13 +505,62 @@ async function healthSnapshot(now: number): Promise<Snapshot> {
     [l.email ? `e:${String(l.email).toLowerCase()}` : null, l.phone ? `p:${String(l.phone).replace(/\D/g, "").slice(-10)}` : null].filter(Boolean) as string[];
   for (const l of leads.data ?? []) for (const k of keyOf(l)) seen.set(k, (seen.get(k) ?? 0) + 1);
   const duplicateLeads = (leads.data ?? []).filter((l) => keyOf(l).some((k) => (seen.get(k) ?? 0) > 1)).length;
+  const extra = await healthExtras(now, Number(s.autopilot_min_score ?? 50));
   return {
+    ...extra,
     now, orgState: org.data?.agents_state ?? "stopped", setupDone: !!s.setup_done, settings: s, brevoReady: !!BREVO_API_KEY,
     offerings: offerings.count ?? 0, agents: agents.data ?? [], stuckTasks: stuck.count ?? 0, lastFinished: finished.data?.finished_at ?? null,
     website: website.data ?? null, sources: sources.data ?? [],
     humanChats: (humans.data ?? []).map((c) => ({ ...c, agent_replies: replies.get(c.id) ?? 0 })),
     chatErrors: { count: chatErr.data?.length ?? 0, last: chatErr.data?.[0]?.message ?? null },
     calls: calls.data ?? [], expiredOpps: expired.count ?? 0, duplicateLeads,
+  };
+}
+
+// How the chatbot converted this week, and what every agent did in the last 3 days
+async function healthExtras(now: number, minScore: number) {
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const [convs, aiErr, tasks, opps3d, waiting] = await Promise.all([
+    db.from("conversations").select("id, channel, status, lead_id, bot_state, last_message_at").is("opportunity_id", null)
+      .gte("created_at", ago(7 * DAY)).order("created_at", { ascending: false }).limit(1000),
+    db.from("agent_activity").select("message, created_at").eq("agent", "sales_rep").eq("level", "warn").like("message", "Chatbot AI failed%")
+      .gte("created_at", ago(DAY)).order("created_at", { ascending: false }).limit(50),
+    db.from("agent_tasks").select("agent, status, created_at, finished_at, error").gte("created_at", ago(3 * DAY)).order("created_at").limit(5000),
+    db.from("opportunities").select("id", { count: "exact", head: true }).gte("created_at", ago(3 * DAY)),
+    db.from("opportunities").select("id", { count: "exact", head: true }).eq("status", "new").is("bot_stage", null)
+      .gte("match_score", minScore).not("contact_email", "is", null).lt("created_at", ago(2 * 3600000)),
+  ]);
+  const list = (convs.data ?? []).filter((c) => c.channel !== "email");
+  const ids = list.map((c) => c.id);
+  const leadIds = [...new Set(list.map((c) => c.lead_id).filter(Boolean))];
+  const visitorMsgs = new Map<string, number>();
+  const booked = new Set<string>();
+  const contact = new Set<string>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200);
+    const [m, c] = await Promise.all([
+      db.from("messages").select("conversation_id").eq("role", "visitor").in("conversation_id", part).limit(20000),
+      db.from("calls").select("conversation_id").in("conversation_id", part).limit(2000),
+    ]);
+    for (const x of m.data ?? []) visitorMsgs.set(x.conversation_id, (visitorMsgs.get(x.conversation_id) ?? 0) + 1);
+    for (const x of c.data ?? []) booked.add(x.conversation_id);
+  }
+  for (let i = 0; i < leadIds.length; i += 200) {
+    const { data } = await db.from("leads").select("id, phone, email").in("id", leadIds.slice(i, i + 200));
+    for (const l of data ?? []) if (String(l.phone ?? "").trim() || String(l.email ?? "").trim()) contact.add(l.id);
+  }
+  const chats: ChatRow[] = list.map((c) => {
+    const b = c.bot_state ?? {};
+    return {
+      id: c.id, channel: c.channel, status: c.status, last_message_at: c.last_message_at,
+      visitor_msgs: visitorMsgs.get(c.id) ?? 0, has_contact: !!(c.lead_id && contact.has(c.lead_id)), booked: booked.has(c.id),
+      step: b.step ?? null, unknown: Number(b.unknown ?? 0), ai_turns: Number(b.ai_turns ?? 0), unanswered: Array.isArray(b.unanswered) ? b.unanswered : [],
+    };
+  });
+  return {
+    chats, tasks: (tasks.data ?? []) as TaskRow[],
+    aiFailures: { count: aiErr.data?.length ?? 0, last: aiErr.data?.[0]?.message ?? null },
+    newOpps3d: opps3d.count ?? 0, waitingMatches: waiting.count ?? 0,
   };
 }
 
@@ -531,7 +580,10 @@ async function applyFix(f: Finding, now: number): Promise<void> {
 
 async function healthRun() {
   const now = Date.now();
-  const findings = healthCheck(await healthSnapshot(now));
+  const snap = await healthSnapshot(now);
+  const findings = healthCheck(snap);
+  const funnel = chatFunnel(snap.chats ?? [], now);
+  const board = agentBoard(snap);
   let fixed = 0;
   for (const f of findings.filter((x) => x.fix)) {
     try { await applyFix(f, now); fixed++; } catch (e) {
@@ -551,7 +603,7 @@ async function healthRun() {
   await db.from("agent_reports").insert({
     agent: "health_monitor",
     title: problems + warnings ? `${[problems && plural(problems, "problem", "problems"), warnings && plural(warnings, "warning", "warnings")].filter(Boolean).join(", ")}${fixed ? `; fixed ${fixed}` : ""}` : fixed ? `All good after fixing ${fixed}` : "All good",
-    items: findings, data: { score, fixed, problems, warnings },
+    items: findings, data: { score, fixed, problems, warnings, funnel, agents: board },
   });
   if (fresh.length) {
     await db.from("alerts").insert({ kind: "info", title: `Health Monitor: ${fresh[0].title}${fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ""}`, body: fresh[0].detail.slice(0, 500), link: "/automation/agents" });

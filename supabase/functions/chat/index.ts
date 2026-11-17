@@ -337,6 +337,7 @@ async function aiAnswer(question: string, convId: string, k: Knowledge): Promise
     return t;
   } catch (e) {
     console.error("AI answer failed", e);
+    await logAiFailure(e);
     return null;
   }
 }
@@ -375,6 +376,8 @@ async function processText(conv: any, text: string, extraLead: Record<string, un
       let result: TurnResult | null = null;
       // free text goes to the AI model first, when one is connected (Settings → Bot knowledge)
       if (k.settings?.bot_ai_first !== false && aiShouldHandle(text, state, k)) result = await aiTurn(text, conv.id, lead, state, k);
+      const byAi = !!result;
+      let answered = true;
       if (!result) {
         result = botTurn(text, state, lead, k);
         if (result.unknown) {
@@ -383,7 +386,7 @@ async function processText(conv: any, text: string, extraLead: Record<string, un
             result.replies = [{ content: answer, options: [BTN.call, BTN.demo, BTN.all] }];
             result.state.fails = 0;
             result.leadPatch.requirement_append = result.leadPatch.requirement_append ?? text.slice(0, 300);
-          }
+          } else answered = false;
         }
       }
       // A question alone shouldn't create a lead: keep it aside until the visitor shares something real.
@@ -408,6 +411,12 @@ async function processText(conv: any, text: string, extraLead: Record<string, un
       const meet = result.booking ? await createCall(conv, saved ?? lead, result.booking, k) : null;
       if (meet) result.replies.splice(1, 0, { content: `📹 Video call link (or we'll phone you): ${meet}${(saved ?? lead)?.email ? "\nWe've emailed you a calendar invite." : ""}` });
       st.errors = 0;
+      // what the Health Monitor reads to see where chats get lost
+      if (byAi) st.ai_turns = Number(st.ai_turns ?? 0) + 1;
+      if (!answered) {
+        st.unknown = Number(st.unknown ?? 0) + 1;
+        st.unanswered = [...(Array.isArray(st.unanswered) ? st.unanswered : []), text.slice(0, 120)].slice(-3);
+      }
       if (result.handoff) st.handoff_at = new Date().toISOString();
       await db
         .from("conversations")
@@ -493,8 +502,14 @@ async function aiTurn(text: string, convId: string, lead: any, state: any, k: Kn
     return applyAiTurn(turn, text, state, lead, k);
   } catch (e) {
     console.error("AI turn failed", e);
+    await logAiFailure(e);
     return null;
   }
+}
+
+// The AI model didn't answer (wrong key, no credit, too slow…). Logged so the Health Monitor can say why.
+async function logAiFailure(e: unknown) {
+  await db.from("agent_activity").insert({ agent: "sales_rep", level: "warn", message: `Chatbot AI failed: ${String((e as Error)?.message ?? e).slice(0, 300)}` }).then(() => {}, () => {});
 }
 
 // ───────────── Facebook Messenger, Instagram and WhatsApp ─────────────

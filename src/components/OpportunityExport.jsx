@@ -5,9 +5,9 @@ import { Download, Mail, Phone, FileSpreadsheet } from 'lucide-react';
 import Modal from './Modal';
 import { exportOpportunitiesCsv, LIST_TABS } from '../finder/opportunityData';
 
-export default function OpportunityExport({ tab, offeringId, offeringName, minScore, selectedIds, shownCount, context, onClose, onDone }) {
+export default function OpportunityExport({ tab, offeringId, offeringName, minScore, search = '', selectedIds, shownCount, context, onClose, onDone }) {
   const tabLabel = LIST_TABS.find((t) => t.key === tab)?.label ?? 'New';
-  const filters = [offeringName, minScore ? `${minScore}%+ match` : ''].filter(Boolean).join(', ');
+  const filters = [offeringName, minScore ? `${minScore}%+ match` : '', search ? `“${search}”` : ''].filter(Boolean).join(', ');
 
   const [scope, setScope] = useState(selectedIds.length ? 'selected' : 'tab');
   const [contactOnly, setContactOnly] = useState(true); // a contact list is only useful with contacts
@@ -37,7 +37,7 @@ export default function OpportunityExport({ tab, offeringId, offeringName, minSc
     setError('');
     try {
       const count = await exportOpportunitiesCsv(
-        { scope, tab, offeringId, minScore, ids: selectedIds, contactOnly },
+        { scope, tab, offeringId, minScore, search, ids: selectedIds, contactOnly },
         context,
       );
       if (!count) {

@@ -21,7 +21,7 @@ export type Fix =
 export type Finding = {
   id: string;                              // stable, so a problem is only announced once
   level: "problem" | "warning" | "info";
-  area: "setup" | "automation" | "sources" | "chat" | "meetings" | "email" | "data";
+  area: "setup" | "automation" | "agents" | "sources" | "chat" | "meetings" | "email" | "data";
   title: string;
   detail: string;
   link: string;
@@ -46,7 +46,149 @@ export type Snapshot = {
   calls: any[];                            // status, scheduled_at, created_at, name, organization
   expiredOpps: number;                     // still "new" though their deadline passed
   duplicateLeads: number;                  // leads sharing an email or phone with another open lead
+  // ── optional: how the chatbot converts, and how each agent is working ──
+  chats?: ChatRow[];                       // chatbot conversations of the last 7 days (not Autopilot emails)
+  aiFailures?: { count: number; last: string | null };  // the AI model failed to answer, last 24 hours
+  tasks?: TaskRow[];                       // agent tasks of the last 3 days
+  newOpps3d?: number;                      // opportunities found in the last 3 days
+  waitingMatches?: number;                 // strong matches with an email that the Sales Rep hasn't written to (2h+)
 };
+
+export type ChatRow = {
+  id: string; channel: string; status: string; last_message_at: string;
+  visitor_msgs: number; has_contact: boolean; booked: boolean;
+  step: string | null; unknown: number; ai_turns: number; unanswered: string[];
+};
+export type TaskRow = { agent: string; status: string; created_at: string; finished_at: string | null; error: string | null };
+
+// ───────────── the chatbot: where visitors are lost ─────────────
+const BOOKING_STEPS: Record<string, string> = {
+  ask_name: "asked for their name", ask_contact: "asked for their phone number or email",
+  ask_org: "asked for their organisation", ask_time: "shown the call times",
+};
+
+export type Funnel = {
+  chats: number; talked: number; contact: number; booked: number;
+  left: Record<string, number>; leftTotal: number; topLeft: string | null;
+  oneAndDone: number; visitorMsgs: number; unknown: number; aiTurns: number; samples: string[];
+};
+
+export function chatFunnel(rows: ChatRow[], now: number): Funnel {
+  const idle = (c: ChatRow) => now - new Date(c.last_message_at).getTime() > 30 * 60000;
+  const left: Record<string, number> = {};
+  for (const c of rows) if (idle(c) && !c.booked && c.step && BOOKING_STEPS[c.step]) left[c.step] = (left[c.step] ?? 0) + 1;
+  const leftTotal = Object.values(left).reduce((a, b) => a + b, 0);
+  const topLeft = Object.entries(left).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const samples = [...new Set(rows.flatMap((c) => c.unanswered ?? []).map((t) => t.trim()).filter(Boolean))].slice(0, 3);
+  return {
+    chats: rows.length,
+    talked: rows.filter((c) => c.visitor_msgs >= 2).length,
+    contact: rows.filter((c) => c.has_contact).length,
+    booked: rows.filter((c) => c.booked).length,
+    left, leftTotal, topLeft,
+    oneAndDone: rows.filter((c) => c.visitor_msgs <= 1 && idle(c) && !c.has_contact).length,
+    visitorMsgs: rows.reduce((a, c) => a + c.visitor_msgs, 0),
+    unknown: rows.reduce((a, c) => a + (c.unknown ?? 0), 0),
+    aiTurns: rows.reduce((a, c) => a + (c.ai_turns ?? 0), 0),
+    samples,
+  };
+}
+
+const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
+
+function chatFindings(s: Snapshot, aiOn: boolean): Finding[] {
+  const out: Finding[] = [];
+  const st = s.settings ?? {};
+  if ((s.aiFailures?.count ?? 0) >= 3) out.push({ id: "ai_failing", level: "problem", area: "chat", link: "/settings/knowledge",
+    title: `The AI model failed ${s.aiFailures!.count} times in the last 24 hours`,
+    detail: `So the chatbot fell back to its fixed menu. Usually a wrong or expired API key, no credit left, or a wrong model name. Latest: ${String(s.aiFailures!.last ?? "").replace(/^Chatbot AI failed: /, "").slice(0, 180)}` });
+  const rows = s.chats;
+  if (!rows || rows.length < 5) return out;                 // too few chats to judge
+  const f = chatFunnel(rows, s.now);
+  if (f.chats >= 10 && f.contact === 0) out.push({ id: "chat_no_leads", level: "problem", area: "chat", link: "/conversations",
+    title: `${f.chats} chats this week, but nobody left a phone number or email`,
+    detail: f.topLeft ? `Most left when the bot ${BOOKING_STEPS[f.topLeft]}.` : "Open a few chats in AI Conversations to see where they stop." });
+  else if (f.chats >= 10 && f.booked === 0 && f.contact > 0) out.push({ id: "chat_no_calls", level: "warning", area: "chat", link: "/conversations",
+    title: `${f.contact} visitors shared their contact this week, but none booked a call`,
+    detail: "Call them back from Leads. If the offered call times don't suit people, add more in Settings → Bot knowledge → Call hours." });
+  const started = f.leftTotal + f.booked;
+  if (f.leftTotal >= 3 && pct(f.leftTotal, started) >= 30) {
+    const advice: Record<string, string> = {
+      ask_name: "Asking for a name first puts some people off. With an AI model leading the chat, visitors get answers before being asked anything.",
+      ask_contact: "Many people don't want to give a number before they know the price or details. Add FAQs with prices and what's included, so the bot can answer first.",
+      ask_org: "Asking for the organisation loses people. Most of it can be asked on the call instead.",
+      ask_time: "The call times offered don't suit them. Add more times in Settings → Bot knowledge → Call hours (e.g. 10:00, 12:00, 16:00, 18:00).",
+    };
+    out.push({ id: "chat_booking_dropoff", level: "warning", area: "chat", link: "/settings/knowledge",
+      title: `${f.leftTotal} of ${started} visitors who started booking a call left half-way`,
+      detail: `Most left when ${BOOKING_STEPS[f.topLeft!]} (${f.left[f.topLeft!]}). ${advice[f.topLeft!]}` });
+  }
+  if (f.visitorMsgs >= 20 && pct(f.unknown, f.visitorMsgs) >= 20) out.push({ id: "chat_not_understood", level: "warning", area: "chat", link: "/settings/knowledge",
+    title: `The bot couldn't answer ${pct(f.unknown, f.visitorMsgs)}% of what visitors wrote`,
+    detail: `${f.samples.length ? `For example: “${f.samples.join("”, “")}”. ` : ""}${aiOn ? (st.bot_ai_first === false ? "Turn on “Let the AI model lead chatbot conversations” and add FAQs for these questions." : "Add FAQs for these questions in Bot knowledge.") : "Connect an AI model in Bot knowledge → Autopilot, and add FAQs for these questions."}` });
+  if (f.chats >= 10 && pct(f.oneAndDone, f.chats) >= 60) out.push({ id: "chat_one_and_done", level: "info", area: "chat", link: "/settings/knowledge",
+    title: `${pct(f.oneAndDone, f.chats)}% of visitors wrote once and left`,
+    detail: "The first answer isn't keeping them. A shorter welcome that asks what they need (instead of a long menu) usually helps; with an AI model leading the chat, the first answer is written for their question." });
+  return out;
+}
+
+// ───────────── the agents: is each one doing its job? ─────────────
+export const AGENT_MINUTES: Record<string, number> = {
+  orchestrator: 10080, web_scout: 60, opportunity_finder: 60, lead_qualifier: 180, sales_rep: 15,
+  meeting_scheduler: 5, sales_manager: 240, assistant: 30, health_monitor: 360,
+};
+
+export type AgentRow = {
+  kind: string; name: string; state: "ok" | "late" | "failing" | "waiting" | "paused" | "off";
+  runs: number; failed: number; lastRun: string | null; note: string;
+};
+
+export function agentBoard(s: Snapshot): AgentRow[] {
+  const day = s.now - DAY;
+  return s.agents.map((a) => {
+    const mine = (s.tasks ?? []).filter((t) => t.agent === a.kind);
+    const recent = mine.filter((t) => t.finished_at && new Date(t.finished_at).getTime() >= day);
+    const runs = recent.length;
+    const failed = recent.filter((t) => t.status === "failed").length;
+    const lastRun = mine.filter((t) => t.finished_at).map((t) => t.finished_at!).sort().pop() ?? a.last_activity_at ?? null;
+    const every = Number(a.every_minutes) || AGENT_MINUTES[a.kind] || 60;
+    const late = lastRun ? s.now - new Date(lastRun).getTime() > Math.max(3 * every, every + 120) * 60000 : false;
+    const queuedLong = mine.some((t) => t.status === "queued" && s.now - new Date(t.created_at).getTime() > 45 * 60000);
+    const lastErr = [...recent].reverse().find((t) => t.status === "failed")?.error ?? a.last_error ?? "";
+    let state: AgentRow["state"] = "ok";
+    let note = runs ? `${runs} run${runs === 1 ? "" : "s"} today` : "";
+    if (s.orgState !== "running") { state = "off"; note = "Automation is not running"; }
+    else if (a.paused) { state = "paused"; note = "Paused"; }
+    else if (a.waiting_for) { state = "waiting"; note = String(a.waiting_for); }
+    else if (runs >= 3 && failed / runs >= 0.5) { state = "failing"; note = `${failed} of ${runs} runs failed: ${String(lastErr).slice(0, 140)}`; }
+    else if (a.kind !== "orchestrator" && (late || queuedLong)) { state = "late"; note = queuedLong ? "Its task is waiting in the queue but isn't being picked up" : `Hasn't run since ${new Date(lastRun!).toISOString().slice(0, 16).replace("T", " ")} UTC`; }
+    return { kind: a.kind, name: AGENT_NAMES[a.kind] ?? a.kind, state, runs, failed, lastRun, note };
+  });
+}
+
+function agentFindings(s: Snapshot, scheduleDown: boolean): Finding[] {
+  const out: Finding[] = [];
+  const st = s.settings ?? {};
+  for (const r of agentBoard(s)) {
+    if (r.state === "failing" && !s.agents.find((a) => a.kind === r.kind && a.status === "error")) out.push({ id: `agent_failing_${r.kind}`, level: "warning", area: "agents", link: "/automation/agents",
+      title: `${r.name} fails more often than it works`, detail: r.note });
+    if (r.state === "late" && !scheduleDown) out.push({ id: `agent_late_${r.kind}`, level: "warning", area: "agents", link: "/automation/agents",
+      title: `${r.name} is behind schedule`, detail: `${r.note}. The other agents run, so this one is probably stuck behind a long task; press Run now on its card.` });
+    if (r.state === "waiting") out.push({ id: `agent_waiting_${r.kind}`, level: "info", area: "agents", link: "/automation/agents",
+      title: `${r.name} is waiting for you`, detail: r.note });
+  }
+  if (s.orgState === "running" && s.tasks) {
+    const finderRuns = s.tasks.filter((t) => t.agent === "opportunity_finder" && t.status === "done").length;
+    if (finderRuns >= 6 && s.newOpps3d === 0) out.push({ id: "finder_dry", level: "warning", area: "agents", link: "/automation",
+      title: `The Opportunity Finder searched ${finderRuns} times in 3 days and found nothing new`,
+      detail: "The sources are working but nothing matches. Add more words people use for what you sell (Business profile → offerings), or turn on more sources in Automation." });
+  }
+  if (st.autopilot_on && s.orgState === "running" && (s.waitingMatches ?? 0) >= 3) out.push({ id: "sales_rep_idle", level: "warning", area: "agents", link: "/opportunities",
+    title: `${s.waitingMatches} strong matches with an email are waiting, but the Sales Rep hasn't written to them`,
+    detail: "Check that the AI Sales Representative isn't paused and that the email setup works (Bot knowledge → Autopilot → send a test)." });
+  return out;
+}
+
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -143,6 +285,10 @@ export function healthCheck(s: Snapshot): Finding[] {
   if (s.duplicateLeads >= 2) out.push({ id: "duplicate_leads", level: "info", area: "data", link: "/leads",
     title: `${s.duplicateLeads} leads share an email or phone with another lead`, detail: "Probably the same person twice. Merge or delete the extra ones." });
 
+  // ── how the chatbot converts, and how each agent works ──
+  const aiOn = !!(String(st.ai_base_url ?? "").trim() && String(st.ai_model ?? "").trim());
+  out.push(...chatFindings(s, aiOn), ...agentFindings(s, out.some((f) => f.id === "schedule")));
+
   const rank = { problem: 0, warning: 1, info: 2 } as const;
   return out.sort((a, b) => rank[a.level] - rank[b.level]);
 }
@@ -157,4 +303,5 @@ export function healthScore(findings: Finding[]): number {
 const AGENT_NAMES: Record<string, string> = {
   orchestrator: "Master Orchestrator", web_scout: "Web Scout", opportunity_finder: "Opportunity Finder", lead_qualifier: "Lead Qualification",
   sales_rep: "AI Sales Representative", meeting_scheduler: "Meeting Scheduler", sales_manager: "Sales Manager", assistant: "Assistant",
+  health_monitor: "Health Monitor",
 };

@@ -2,11 +2,55 @@
 // What it checks and what it may fix by itself: supabase/functions/notify/health.ts.
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Stethoscope, RefreshCw, CheckCircle2, Wrench, ArrowRight, AlertTriangle } from 'lucide-react';
+import { Stethoscope, RefreshCw, CheckCircle2, Wrench, ArrowRight, AlertTriangle, MessageSquare, Bot } from 'lucide-react';
 import { supabase, timeAgo } from '../lib/supabase';
 import { invokeFn } from './AutopilotSettings';
 
 const LEVEL = { problem: 'Problem', warning: 'Warning', info: 'Note' };
+const STATE = { ok: 'Working', late: 'Behind', failing: 'Failing', waiting: 'Waiting for you', paused: 'Paused', off: 'Off' };
+const LEFT_AT = { ask_name: 'at the name question', ask_contact: 'at the phone/email question', ask_org: 'at the organisation question', ask_time: 'at the call times' };
+
+// Chats this week → talked → left a contact → booked a call
+function Funnel({ f }) {
+  if (!f || !f.chats) return null;
+  const steps = [['Chats', f.chats], ['Kept talking', f.talked], ['Left phone or email', f.contact], ['Booked a call', f.booked]];
+  return (
+    <div className="health-block">
+      <div className="p-label"><MessageSquare size={12} className="inline-icon" /> Chatbot, last 7 days</div>
+      <div className="hfunnel">
+        {steps.map(([label, n], i) => (
+          <div key={label} className="hfunnel-step">
+            <b>{n}</b><span className="small muted">{label}</span>
+            {i > 0 && <span className="small hfunnel-pct">{steps[0][1] ? Math.round((n / steps[0][1]) * 100) : 0}%</span>}
+          </div>
+        ))}
+      </div>
+      <p className="small muted" style={{ margin: '6px 0 0' }}>
+        {f.leftTotal ? <>{f.leftTotal} left while booking, most {LEFT_AT[f.topLeft] ?? 'half-way'}. </> : null}
+        {f.visitorMsgs ? <>Couldn't answer {f.unknown} of {f.visitorMsgs} messages{f.aiTurns ? `; the AI model wrote ${f.aiTurns} replies` : ''}.</> : null}
+      </p>
+    </div>
+  );
+}
+
+function Agents({ list }) {
+  if (!list?.length) return null;
+  return (
+    <div className="health-block">
+      <div className="p-label"><Bot size={12} className="inline-icon" /> Agents at work</div>
+      <ul className="agent-health">
+        {list.map((a) => (
+          <li key={a.kind}>
+            <span className={`ah-state ${a.state}`}>{STATE[a.state] ?? a.state}</span>
+            <b>{a.name}</b>
+            <span className="small muted ellipsis" title={a.note}>{a.note || (a.lastRun ? `Last ran ${timeAgo(a.lastRun)}` : 'Not run yet')}</span>
+            {a.failed > 0 && a.state !== 'failing' && <span className="small muted">{a.failed} failed today</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export default function HealthMonitor() {
   const [r, setR] = useState(undefined);
@@ -45,7 +89,7 @@ export default function HealthMonitor() {
       </div>
       {error && <div className="error">{error}</div>}
       {!r ? (
-        <p className="small muted">Checks the whole app every 6 hours (setup, schedule, agents, sources, chats, meetings, email), fixes what is safe to fix by itself and lists the rest here. Press <b>Check now</b> for the first check.</p>
+        <p className="small muted">Checks the whole app every 6 hours (setup, schedule, every agent's work, sources, where the chatbot loses visitors, meetings, email), fixes what is safe to fix by itself and lists the rest here. Press <b>Check now</b> for the first check.</p>
       ) : (
         <>
           <p className="small muted" style={{ marginTop: -8 }}>Checked {timeAgo(r.created_at)} · {r.title}</p>
@@ -60,6 +104,8 @@ export default function HealthMonitor() {
               </li>
             ))}
           </ul>
+          <Funnel f={r.data?.funnel} />
+          <Agents list={r.data?.agents} />
           {fixed.length > 0 && (
             <div className="health-fixed">
               <div className="p-label"><Wrench size={12} className="inline-icon" /> Fixed by itself</div>
