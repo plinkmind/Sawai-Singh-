@@ -59,6 +59,7 @@ export function contactFromText(text: string, host: string, news: boolean): { em
 }
 
 export type EnrichDeps = {
+  pdfBudget?: { pdf: number };   // tender documents this run may still read (shared with the source reading)
   db: any;
   hunterKey?: string | null;
   // asks the AI who the buyer is; returns null when no model is connected
@@ -83,6 +84,8 @@ export async function enrichOne(opp: any, deps: EnrichDeps, sourceKind: string |
       text = `${text} ${pageText(html)}`.slice(0, 12000);
       if (!news) {
         for (const pdf of pdfLinks(html, opp.url).slice(0, 1)) {
+          if (deps.pdfBudget && deps.pdfBudget.pdf <= 0) break;
+          if (deps.pdfBudget) deps.pdfBudget.pdf--;
           try { text = `${text} ${await readPdf(pdf, PDF_UA)}`.slice(0, 16000); } catch { /* document not readable */ }
         }
       }

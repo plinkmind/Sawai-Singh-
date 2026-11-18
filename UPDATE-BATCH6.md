@@ -253,3 +253,33 @@ Supabase stops an Edge Function worker 150 seconds after it starts on the Free p
 4. **Paid Supabase plan only:** add the secret `FUNCTION_WALL_SECONDS` = `400` (Edge Functions → Secrets) so runs use the longer limit. On the Free plan don't add it.
 
 No SQL this time. The red "Error" on Web Scout and Opportunity Finder clears by itself after their next successful run (within the hour), or press **Run now** on each card.
+
+## 13. Fix: Web Scout and Opportunity Finder still stopped ("worker stopped")
+
+**What the task list showed** (Supabase Free plan)
+- Nearly every Web Scout and Opportunity Finder run died, including all 3 retries of each, while the runs that finished were short (39–109 s). So time alone wasn't the cause.
+- The two always started and died **together**. Both run in the same function (`finder`). Supabase can put two requests to one function into the same worker, which then shares 256 MB of memory, 2 s of CPU per request and one time limit. Two heavy runs side by side were too much, and Supabase stopped the worker with both inside.
+- The heaviest step is reading tender **PDFs** (up to 6 MB each, every page, up to 8 per run, plus more during the contact lookup), and pages were downloaded whole (up to 4 MB) before being read.
+
+**What changed**
+- **One at a time:** Web Scout and Opportunity Finder never run together any more. The second waits until the first is done, without using up an attempt. The same applies to the AI Sales Representative and Lead Qualification, which share the `autopilot` function.
+- **Lighter PDFs:** at most 2.5 MB, only the first 5 pages (dates, budget and contact are near the start), memory freed after each, at most 3 per run shared with the contact lookup (was 8 + unlimited).
+- **Capped downloads:** pages stop downloading at 1.5 MB (the start of a page is what's needed); feeds and API answers above 3 MB are refused instead of loaded.
+- **4 sources at a time** instead of 6.
+- **Faster, clearer recovery:** a run that went silent is taken back after 7 minutes instead of 10–12, and the message says what it was reading when it stopped ("… while: <source name>"). If a particular source is the problem, it shows.
+- All of section 12 (the time clock) still applies.
+
+**Deploy**
+1. Supabase → SQL Editor: run `supabase/migrations/029_one_at_a_time.sql`.
+2. In the terminal, in the project folder:
+   ```
+   node scripts/sync-shared.mjs
+   npx supabase functions deploy finder orchestrator autopilot notify chat
+   git add -A && git commit -m "Agents one at a time, lighter PDFs" && git push
+   ```
+3. Clear the runs that are stuck right now (SQL Editor):
+   ```sql
+   select recover_agent_tasks(7);
+   ```
+4. Automation → Agents → **Run now** on Opportunity Finder, then on Web Scout. They now run one after the other, so the second starts within a minute or two of the first finishing.
+5. After an hour, run the task-list query again. Each run should show `done`.

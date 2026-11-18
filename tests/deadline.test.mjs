@@ -18,11 +18,21 @@ test('the long loops all check the clock before starting more work', async () =>
   const { readFileSync } = await import('node:fs');
   const read = (f) => readFileSync(new URL(`../supabase/functions/${f}`, import.meta.url), 'utf8');
   const finder = read('finder/index.ts');
-  for (const re of [/dl\.enough\(50000\); b \+= 6/, /dueProspectSearch\(dl\)/, /!dl\.enough\(60000\)\) break/, /clock\(\)\.enough\(40000\)/, /clock\(\)\.enough\(45000\)/, /clock\(\)\.enough\(25000\)/]) assert.match(finder, re);
+  for (const re of [/dl\.enough\(50000\); b \+= 4/, /dueProspectSearch\(dl\)/, /!dl\.enough\(60000\)\) break/, /clock\(\)\.enough\(40000\)/, /clock\(\)\.enough\(45000\)/, /clock\(\)\.enough\(25000\)/]) assert.match(finder, re);
   assert.equal((finder.match(/if \(!dl\.enough\((15000|30000)\)\) \{ partial = true; break; \}/g) ?? []).length, 4); // apollo, osm, directory, maps
   assert.doesNotMatch(finder, /Date\.now\(\) - started/);
   const auto = read('autopilot/index.ts');
   assert.equal((auto.match(/const dl = deadline\(\)/g) ?? []).length, 3);   // new emails, follow-ups, lead scoring
   assert.match(read('orchestrator/index.ts'), /deadlineMs: Math\.min\(70000, dl\.left\(\) - 45000\)/);
   assert.match(read('_shared/tasks.ts'), /addEventListener\("beforeunload"/);
+});
+
+test('big pages stop downloading at the limit', async () => {
+  const { readCapped } = await import('../supabase/functions/finder/http.ts');
+  const big = new Response('x'.repeat(5_000_000));
+  const r = await readCapped(big, 1_500_000);
+  assert.equal(r.cut, true);
+  assert.ok(r.text.length >= 1_500_000 && r.text.length < 1_600_000);
+  const small = await readCapped(new Response('héllo'), 1000);
+  assert.deepEqual(small, { text: 'héllo', cut: false });
 });

@@ -2,6 +2,9 @@
 // deno-lint-ignore-file no-explicit-any
 import { XMLParser } from "npm:fast-xml-parser@4.5.0";
 
+import { readCapped } from "./http.ts";
+export { readCapped };
+
 export type FoundItem = {
   url: string;
   title: string;
@@ -92,8 +95,8 @@ export function parseFeed(xml: string): FoundItem[] {
 export async function fetchFeed(url: string): Promise<FoundItem[]> {
   const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml" }, signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`Feed answered ${res.status}`);
-  const text = await res.text();
-  if (text.length > 3_000_000) throw new Error("Feed is too large");
+  const { text, cut } = await readCapped(res, 3_000_000);
+  if (cut) throw new Error("Feed is too large");
   const items = parseFeed(text);
   if (!items.length && !/<(rss|feed|rdf)/i.test(text.slice(0, 2000))) throw new Error("This address is not an RSS or Atom feed");
   return items;

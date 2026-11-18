@@ -95,19 +95,28 @@ test('an invitation only counts for a few minutes', async () => {
   assert.notEqual((await one(db, 'select org_id from team_members where user_id = $1', [stale])).org_id, org2);
 });
 
-test('queue: planned only for running organisations, each task claimed once, one per agent', async () => {
+test('queue: planned only for running organisations, each task claimed once, one per agent (and one per shared function)', async () => {
   assert.equal((await one(db, 'select plan_agent_tasks() n')).n, 9);
   assert.equal((await one(db, 'select plan_agent_tasks() n')).n, 0);
   assert.equal((await one(db, 'select count(*)::int n from agent_tasks where org_id = $1', [org2])).n, 0);
   const a = await rows(db, `select id, agent, kind from claim_agent_tasks(10, 'w1')`);
   const b = await rows(db, `select id from claim_agent_tasks(10, 'w2')`);
-  assert.equal(a.length, 9);
+  // Web Scout + Opportunity Finder share "finder", Sales Rep + Lead Qualification share "autopilot":
+  // one of each pair runs, its partner waits (two heavy runs in one Supabase worker were stopped together)
+  assert.equal(a.length, 7);
   assert.equal(b.length, 0);
-  assert.equal(new Set(a.map((t) => t.agent)).size, 9);
-  assert.equal((await one(db, `select count(*)::int n from agents where org_id = $1 and status = 'working'`, [org1])).n, 9);
+  assert.equal(new Set(a.map((t) => t.agent)).size, 7);
+  assert.equal(a.filter((t) => ['web_scout', 'opportunity_finder'].includes(t.agent)).length, 1);
+  assert.equal(a.filter((t) => ['sales_rep', 'lead_qualifier'].includes(t.agent)).length, 1);
+  assert.equal((await one(db, `select count(*)::int n from agents where org_id = $1 and status = 'working'`, [org1])).n, 7);
+  // the partner is not charged an attempt while it waits
+  assert.equal((await one(db, `select count(*)::int n from agent_tasks where status = 'queued' and attempts = 0`)).n, 2);
 });
 
 test('queue: success, waiting, retry with back-off, final failure, recovery', async () => {
+  // start from the same point whichever partner was claimed first
+  await db.query(`update agent_tasks set status = 'queued', attempts = 0, locked_at = null, started_at = null where status = 'running' and kind in ('scout_companies', 'qualify_leads')`);
+  await db.query(`update agent_tasks set status = 'running', attempts = 1, locked_at = now(), started_at = now() where status = 'queued' and kind in ('scan_sources', 'outreach')`);
   const t = Object.fromEntries((await rows(db, `select id, kind from agent_tasks where status = 'running'`)).map((x) => [x.kind, x.id]));
   const agent = (k) => one(db, `select status, leads_found, tasks_completed, tasks_failed, waiting_for, last_error from agents where org_id = $1 and kind = $2`, [org1, k]);
 
@@ -117,6 +126,11 @@ test('queue: success, waiting, retry with back-off, final failure, recovery', as
 
   await db.query(`select finish_agent_task($1, true, $2)`, [t.outreach, JSON.stringify({ waiting: 'Emailing is switched off' })]);
   assert.equal((await agent('sales_rep')).status, 'waiting');
+
+  // the partners are picked up once the first of each pair is done
+  const next = await rows(db, `select kind from claim_agent_tasks(10, 'w')`);
+  assert.deepEqual(next.map((x) => x.kind).sort(), ['qualify_leads', 'scout_companies']);
+  t.scout_companies = (await one(db, `select id from agent_tasks where kind = 'scout_companies'`)).id;
 
   // fails three times → failed, agent shows the error
   for (let i = 1; i <= 3; i++) {
@@ -138,6 +152,7 @@ test('queue: success, waiting, retry with back-off, final failure, recovery', as
   assert.equal((await one(db, 'select recover_agent_tasks(10) n')).n, 1);
   assert.equal((await one(db, `select status from agent_tasks where id = $1`, [t.reminders])).status, 'queued');
   assert.equal((await one(db, `select status from agent_runs where task_id = $1`, [t.reminders])).status, 'timed_out');
+  assert.match((await one(db, `select error from agent_tasks where id = $1`, [t.reminders])).error, /Supabase time, CPU or memory limit/);
   assert.equal((await one(db, `select count(*)::int n from agent_activity where level = 'error'`)).n, 1);
 });
 

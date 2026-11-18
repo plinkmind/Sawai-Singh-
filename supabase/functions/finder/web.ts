@@ -1,7 +1,7 @@
 // Reading ordinary web pages: listing pages (iDEX challenges, tender portals), item pages, and your own website.
 // Always checks the site's robots.txt first and never reads pages the site asks bots not to read.
 // deno-lint-ignore-file no-explicit-any
-import { cleanText, type FoundItem } from "./feeds.ts";
+import { cleanText, type FoundItem, readCapped } from "./feeds.ts";
 import { DICT, norm } from "./match.ts";
 
 export const BOT_NAME = "PlinkMindBot";
@@ -73,8 +73,8 @@ export async function probeUrl(url: string): Promise<{ type: string; text: strin
   });
   if (res.status === 401 || res.status === 403) throw new Error(`The site refused access (${res.status}). It may need a login or an API key`);
   if (!res.ok) throw new Error(`Page answered ${res.status}`);
-  const text = await res.text();
-  if (text.length > 4_000_000) throw new Error("Page is too large");
+  const { text, cut } = await readCapped(res, 3_000_000);
+  if (cut) throw new Error("Page is too large");
   return { type: res.headers.get("content-type") ?? "", text, finalUrl: res.url || url };
 }
 
@@ -102,9 +102,8 @@ export async function fetchHtml(url: string): Promise<string> {
   if (!res.ok) throw new Error(`Page answered ${res.status}`);
   const type = res.headers.get("content-type") ?? "";
   if (type && !/html|xml|text/i.test(type)) throw new Error("This address is not a web page");
-  const html = await res.text();
-  if (html.length > 4_000_000) throw new Error("Page is too large");
-  return html;
+  // the first 1.5 MB is plenty for a listing or a contact page; the rest isn't downloaded
+  return (await readCapped(res, 1_500_000)).text;
 }
 
 const stripNoise = (html: string) =>

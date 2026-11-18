@@ -235,7 +235,8 @@ async function tick(orgId: string | null) {
   const worker = `orch-${crypto.randomUUID().slice(0, 8)}`;
   let recovered = 0;
   if (!orgId) {
-    const r = await plain.rpc("recover_agent_tasks", { p_stale_minutes: 10 });
+    // no run can last longer than Supabase allows (150 s free / 400 s paid), so 7 quiet minutes means it was stopped
+    const r = await plain.rpc("recover_agent_tasks", { p_stale_minutes: 7 });
     if (r.error) throw new Error(`${r.error.message} — run 023_agents.sql`);
     recovered = r.data ?? 0;
   }

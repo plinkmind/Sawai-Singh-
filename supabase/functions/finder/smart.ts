@@ -108,12 +108,40 @@ export async function readPdf(url: string, ua: string): Promise<string> {
   const res = await fetch(url, { headers: { "User-Agent": ua, Accept: "application/pdf" }, signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`document answered ${res.status}`);
   if (!/pdf|octet-stream/i.test(res.headers.get("content-type") ?? "pdf")) throw new Error("not a PDF");
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.length > 6_000_000) throw new Error("document too large");
-  const { extractText, getDocumentProxy } = await import("npm:unpdf@1.9.1");
+  // Reading a PDF is the heaviest thing the finder does (memory and CPU), so: small documents only,
+  // stop downloading past 2.5 MB, read the first 5 pages (dates, budget and contact are near the start)
+  const len = Number(res.headers.get("content-length") ?? 0);
+  if (len > 2_500_000) { try { await res.body?.cancel(); } catch { /* closed */ } throw new Error("document too large"); }
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error("empty document");
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > 2_500_000) { try { await reader.cancel(); } catch { /* closed */ } throw new Error("document too large"); }
+    parts.push(value);
+  }
+  const buf = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) { buf.set(p, at); at += p.length; }
+  const { getDocumentProxy } = await import("npm:unpdf@1.9.1");
   const pdf = await getDocumentProxy(buf);
-  const { text } = await extractText(pdf, { mergePages: true });
-  return String(Array.isArray(text) ? text.join(" ") : text).replace(/\s+/g, " ").trim().slice(0, 8000);
+  try {
+    let text = "";
+    for (let i = 1; i <= Math.min(5, pdf.numPages) && text.length < 8000; i++) {
+      const page = await pdf.getPage(i);
+      // deno-lint-ignore no-explicit-any
+      const content: any = await page.getTextContent();
+      // deno-lint-ignore no-explicit-any
+      text += " " + content.items.map((x: any) => x.str ?? "").join(" ");
+      page.cleanup?.();
+    }
+    return text.replace(/\s+/g, " ").trim().slice(0, 8000);
+  } finally {
+    try { await pdf.destroy(); } catch { /* freed already */ }
+  }
 }
 
 // ───────────── AI matching ─────────────

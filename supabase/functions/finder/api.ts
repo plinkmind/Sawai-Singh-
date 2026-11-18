@@ -2,7 +2,7 @@
 // You only give the address and the key; the list and the fields (title, link, description, date) are
 // found automatically, or you can name them yourself.
 // deno-lint-ignore-file no-explicit-any
-import { cleanText, type FoundItem } from "./feeds.ts";
+import { cleanText, type FoundItem, readCapped } from "./feeds.ts";
 
 export type ApiConfig = {
   method?: "GET" | "POST";
@@ -146,7 +146,8 @@ export async function fetchApi(endpoint: string, cfg: ApiConfig, secret: string 
   }
 
   const res = await fetch(u, { method, headers, body, signal: AbortSignal.timeout(25000) });
-  const text = await res.text();
+  const { text, cut } = await readCapped(res, 3_000_000);
+  if (cut) throw new Error("The API answered with more than 3 MB; ask it for fewer results (a page size or date filter)");
   if (!res.ok) {
     // never echo the key back
     const msg = text.replace(secret ?? "\u0000", "•••").slice(0, 200);

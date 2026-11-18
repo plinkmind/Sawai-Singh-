@@ -66,7 +66,7 @@ const db = tenantClient(plain);
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const MAX_AGE_DAYS = 30;
 const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
-const PDFS_PER_RUN = 8;       // tender documents read per run
+const PDFS_PER_RUN = 3;       // tender documents read per run (the heaviest step: memory and CPU)
 const AI_CHECKS_PER_RUN = 30; // AI calls per run: matching new items, and naming the buyer during enrichment
 const SOURCES_PER_RUN = 24;   // sources read per run, the ones waiting longest first (the rest next hour)
 const HOUR = 3600000;
@@ -789,7 +789,7 @@ function aiAsker(ai: any, offerings: any[], settings: any, market: Market) {
 async function enrichStep(ask: ReturnType<typeof aiAsker>, limit: number, budgetMs = 45000) {
   const { data: hk } = await db.from("app_secrets").select("secret").eq("name", "hunter_key").maybeSingle();
   return await enrichPending({
-    db, hunterKey: hk?.secret ?? null, beat: taskBeat,
+    db, hunterKey: hk?.secret ?? null, beat: taskBeat, pdfBudget: budget(),
     ask: ask ? async (item) => { const v = await ask(item); return v ? { buyer: v.buyer, email: v.email } : null; } : undefined,
   }, { limit, budgetMs });
 }
@@ -822,12 +822,12 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
   let waitingContact = 0;
   const report: { source: string; found: number; saved: number; no_contact?: number; error?: string }[] = [];
 
-  // check up to 6 sources at the same time
+  // check up to 4 sources at the same time (more at once means more memory in use together)
   const list = part === "prospects" ? [] : sources;
   // a new batch of sources starts only with 50 s left (reading pages and asking the AI takes time)
-  for (let b = 0; b < list.length && dl.enough(50000); b += 6) {
-    await taskBeat(list.slice(b, b + 6).map((x) => x.name).slice(0, 3).join(", "));
-    await Promise.all(list.slice(b, b + 6).map(async (src) => {
+  for (let b = 0; b < list.length && dl.enough(50000); b += 4) {
+    await taskBeat(list.slice(b, b + 4).map((x) => x.name).slice(0, 3).join(", "));
+    await Promise.all(list.slice(b, b + 4).map(async (src) => {
       try {
         const raw = await fetchSource(src, { offerings, market, serperKey });
         const trust = !!src.api?.trust_all;
