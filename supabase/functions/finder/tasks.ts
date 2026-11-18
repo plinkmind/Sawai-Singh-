@@ -24,6 +24,27 @@ export type TaskResult = { summary?: string | null; leads_found?: number; waitin
 export type TaskHandler = (task: AgentTask) => Promise<TaskResult | void>;
 
 type Box = { task: AgentTask | null; plain: any; stopAt: number; stop: boolean };
+
+// Tasks this worker is doing right now. If Supabase shuts the worker down (time, CPU or memory limit),
+// they are reported at once with the real reason and retried, instead of hanging for 10 minutes.
+const live = new Map<string, any>();
+const REASONS: Record<string, string> = {
+  WallClockTime: "Supabase's time limit (150 s on the Free plan, 400 s on paid plans)",
+  CPUTime: "Supabase's CPU limit (2 s of computing per request)",
+  Memory: "Supabase's memory limit (256 MB)",
+  EarlyDrop: "Supabase ending the worker early",
+};
+try {
+  addEventListener("beforeunload", (ev: any) => {
+    const reason = String(ev?.detail?.reason ?? "");
+    for (const [id, plain] of live) {
+      plain.rpc("finish_agent_task", {
+        p_task: id, p_ok: false, p_result: null,
+        p_error: `Stopped by ${REASONS[reason] ?? "Supabase (worker shut down)"} before finishing; it will run again`,
+      }).then(() => {}, () => {});
+    }
+  });
+} catch { /* not running on Supabase (tests) */ }
 const box = () => orgScratch<Box>("agent-task", () => ({ task: null, plain: null, stopAt: 0, stop: false }));
 
 // the agent task this request is working on (null for a normal request)
@@ -83,6 +104,7 @@ export async function runAgentTask(
     return { status: 400, body: { error: "unknown task kind" } };
   }
 
+  live.set(t.id, plain);
   const work = runAsOrg(t.org_id, async () => {
     const b = box();
     b.task = t as AgentTask;
@@ -93,6 +115,8 @@ export async function runAgentTask(
     } catch (e) {
       console.error(`[task ${t.kind} ${t.id}]`, e);
       await finish(false, null, (e instanceof Error ? e.message : String(e)).slice(0, 900));
+    } finally {
+      live.delete(t.id);
     }
   });
 

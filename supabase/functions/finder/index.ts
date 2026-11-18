@@ -49,6 +49,7 @@ import { aiCheck, extractBudget, extractDeadline, extractEmail, pdfLinks, readPd
 import { loadAIConfig } from "./ai.ts";
 import { directoryById, directoryNames, ownWebsite } from "./directories.ts";
 import { searchKey, wantedSearches } from "./autosearch.ts";
+import { type Deadline, deadline } from "./deadline.ts";
 import { apolloEmail, apolloSearch, buildProspect, checkEmail, domainOf, googlePlaces, hasUsableContact, isSendable, osmPlaces, type Prospect, serperPlaces } from "./prospects.ts";
 
 const cors = {
@@ -67,11 +68,12 @@ const MAX_AGE_DAYS = 30;
 const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
 const PDFS_PER_RUN = 8;       // tender documents read per run
 const AI_CHECKS_PER_RUN = 30; // AI calls per run: matching new items, and naming the buyer during enrichment
-const SOURCES_PER_RUN = 36;   // sources read per run, the ones waiting longest first
-const RUN_BUDGET_MS = 95000;  // no new batch of sources is started after this (Supabase's time limit)
+const SOURCES_PER_RUN = 24;   // sources read per run, the ones waiting longest first (the rest next hour)
 const HOUR = 3600000;
 // per organisation and run (never shared between two organisations running at the same time)
 const budget = () => orgScratch("finder-budget", () => ({ pdf: PDFS_PER_RUN, ai: AI_CHECKS_PER_RUN }));
+// this run's clock (deadline.ts): every slow step checks it before starting, so the run reports before Supabase stops it
+const clock = () => orgScratch<{ dl: Deadline }>("finder-clock", () => ({ dl: deadline() })).dl;
 const PDF_UA = "Mozilla/5.0 (compatible; PlinkMindBot/1.0; +https://plinkmind.world)";
 
 // Only the scheduler (secret header) or an active team member may call this
@@ -150,13 +152,14 @@ async function fetchSource(src: any, opts: { follow?: boolean; useSeen?: boolean
       todo = items.filter((i) => !seenSet.has(`${src.id}|${dedupeKey(src, i)}`));
     }
     for (const it of todo.slice(0, FOLLOW_PER_SOURCE)) {
+      if (!clock().enough(40000)) break; // no time to read more pages: the listing text is used
       try {
         if (host(it.url) !== host(src.url) || it.url.includes("#t-")) continue; // table rows have no page of their own
         const html = await fetchHtml(it.url);
         let full = `${it.summary} ${pageText(html)}`;
         // the tender document (PDF) usually has the real details: budget, last date, officer's email
         for (const pdf of pdfLinks(html, it.url).slice(0, 1)) {
-          if (budget().pdf <= 0) break;
+          if (budget().pdf <= 0 || !clock().enough(45000)) break;
           budget().pdf--;
           try {
             const doc = await readPdf(pdf, PDF_UA);
@@ -261,7 +264,8 @@ async function creditsState(settings: any, field: "hunter" | "apollo") {
 }
 
 // deno-lint-ignore no-explicit-any
-async function runProspectSearch(search: any) {
+async function runProspectSearch(search: any, dl: Deadline = deadline()) {
+  let partial = false; // stopped early to stay inside the time limit; the rest comes next run
   const { data: settings } = await db.from("bot_settings").select("*").eq("id", 1).maybeSingle();
   const { data: keys } = await db.from("app_secrets").select("name, secret").in("name", ["google_places_key", "hunter_key", "serper_key", "apollo_key"]);
   const key = (n: string) => keys?.find((k) => k.name === n)?.secret ?? null;
@@ -291,6 +295,7 @@ async function runProspectSearch(search: any) {
     fresh = todo.length;
     for (const p of todo) {
       if (apollo.left.credits < 1) break;
+      if (!dl.enough(15000)) { partial = true; break; }
       try {
         const m = await apolloEmail(apolloKey, p.id);
         apollo.left.credits -= 1;
@@ -312,7 +317,6 @@ async function runProspectSearch(search: any) {
     apolloLeft = apollo.left.credits;
   } else if (provider === "osm") {
     // OpenStreetMap: free, no key. Contacts come from the map listing or the organisation's own website.
-    const started = Date.now();
     const orgs = await osmPlaces(String(search.query ?? ""), String(search.city ?? ""), Math.min(60, Number(search.max_results) || 20) * 2);
     found = orgs.length;
     const ids = orgs.map((o) => `osm:${o.id}`);
@@ -322,6 +326,7 @@ async function runProspectSearch(search: any) {
     fresh = todo.length;
     let siteReads = 0;
     for (let i = 0; i < todo.length; i += 4) {
+      if (!dl.enough(15000)) { partial = true; break; }
       await Promise.all(todo.slice(i, i + 4).map(async (o) => {
         let email = o.email;
         let source: Prospect["email_source"] = email ? "website" : null;
@@ -329,7 +334,7 @@ async function runProspectSearch(search: any) {
         let description = `${o.kind.replace(/s$/, "")} in ${o.city ?? search.city}.`;
         // no email on the map → read their own website's contact page (max 15 per search)
         // (stop reading websites after ~90 s, so the whole run stays inside Supabase's time limit)
-        if (!email && o.website && siteReads < 15 && Date.now() - started < 90000) {
+        if (!email && o.website && siteReads < 15 && dl.enough(30000)) {
           siteReads++;
           const p = await buildProspect({ place_id: "", website: o.website }, { hunterKey, hunterLeft: hunter.left }).catch(() => null);
           if (p?.email) { email = p.email; source = p.email_source; }
@@ -350,12 +355,12 @@ async function runProspectSearch(search: any) {
     if (!d) throw new Error("Choose which business directory to search.");
     const k = key("serper_key");
     if (!k) throw new Error("Directory searches go through Google via Serper. Add your free Serper API key in Find clients → Keys.");
-    const started = Date.now();
     const max = Math.min(30, Number(search.max_results) || 20);
     const names = await directoryNames(k, d, String(search.query ?? ""), String(search.city ?? ""), max);
     found = names.length;
     // (stops looking up websites after ~100 s so the run stays inside Supabase's time limit; the rest come next run)
-    for (let i = 0; i < names.length && Date.now() - started < 100000; i += 4) {
+    for (let i = 0; i < names.length; i += 4) {
+      if (!dl.enough(30000)) { partial = true; break; }
       await Promise.all(names.slice(i, i + 4).map(async (n) => {
         const website = await ownWebsite(k, n.name, String(search.city ?? ""), d.gl).catch(() => null);
         if (!website) { noSite++; return; }
@@ -386,6 +391,7 @@ async function runProspectSearch(search: any) {
     const todo = places.filter((p) => !knownSet.has(`gplace:${p.place_id}`));
     fresh = todo.length;
     for (let i = 0; i < todo.length; i += 4) {
+      if (!dl.enough(30000)) { partial = true; break; }
       const batch = await Promise.all(todo.slice(i, i + 4).map((p) => buildProspect(p, { hunterKey, hunterLeft: hunter.left }).catch(() => null)));
       // a website we couldn't read (blocked / down) gives nothing worth saving
       for (const r of batch) if (r && r.name && !r.note) results.push({ ...r, dedupe: `gplace:${r.place_id}` });
@@ -415,7 +421,7 @@ async function runProspectSearch(search: any) {
     saved = data?.length ?? 0;
   }
   return {
-    found, new: fresh, saved, verified: kept.filter((r) => isSendable(r.email_status)).length, no_contact: noContact,
+    partial, found, new: fresh, saved, verified: kept.filter((r) => isSendable(r.email_status)).length, no_contact: noContact,
     no_website: provider === "apollo" || provider === "osm" ? 0 : provider === "directory" ? noSite : fresh - results.length,
     hunter_credits_used: Math.round((hunter.start - hunter.left.credits) * 10) / 10,
     hunter_credits_left: hunterKey ? Math.round(hunter.left.credits * 10) / 10 : null,
@@ -500,10 +506,13 @@ async function importList(body: any) {
 }
 
 // deno-lint-ignore no-explicit-any
-async function runSearchAndRecord(search: any) {
+async function runSearchAndRecord(search: any, dl: Deadline = deadline()) {
+  const everyMs = (Number(search.every_days) || 7) * 86400000;
   try {
-    const r = await runProspectSearch(search);
-    if (search.id) await db.from("prospect_searches").update({ last_run_at: new Date(Date.now()).toISOString(), last_found: r.saved, last_error: null }).eq("id", search.id);
+    const r = await runProspectSearch(search, dl);
+    // stopped early for time: due again within the hour (the ones already done are skipped then)
+    const ranAt = r.partial ? new Date(Date.now() - everyMs + 3600000) : new Date();
+    if (search.id) await db.from("prospect_searches").update({ last_run_at: ranAt.toISOString(), last_found: r.saved, last_error: null }).eq("id", search.id);
     if (r.saved) {
       await db.from("alerts").insert({
         kind: "info",
@@ -517,29 +526,27 @@ async function runSearchAndRecord(search: any) {
     // A failed search must not wait its full interval (7 days) for the next try.
     // It is dated so that it is due again in about an hour; searches that have never
     // run still go first, so one failing search can't hold up the others.
-    const everyMs = (Number(search.every_days) || 7) * 86400000;
     const retryAt = new Date(Date.now() - everyMs + 2 * 3600000).toISOString();
     if (search.id) await db.from("prospect_searches").update({ last_run_at: retryAt, last_error: msg.slice(0, 300) }).eq("id", search.id);
     return { error: msg };
   }
 }
 
-// Due organisation searches for this run: the ones waiting longest first, as many as fit in
-// about a minute (up to 3). A search that fails doesn't stop the others.
-async function dueProspectSearch() {
+// Due organisation searches for this run: the ones waiting longest first, as many as fit in the
+// time left (up to 3; a new one starts only with at least 60 s left). A failing one doesn't stop the others.
+async function dueProspectSearch(dl: Deadline = deadline()) {
   const { data } = await db.from("prospect_searches").select("*").eq("active", true).order("last_run_at", { ascending: true, nullsFirst: true }).limit(20);
   const due = (data ?? []).filter((x) => !x.last_run_at || Date.now() - new Date(x.last_run_at).getTime() >= (Number(x.every_days) || 7) * 86400000 - 3600000);
   if (!due.length) return null;
-  const started = Date.now();
   const total = { searches: 0, found: 0, saved: 0, verified: 0, no_contact: 0 };
   const names: string[] = [];
   let lastError: string | null = null;
   for (const s of due.slice(0, 5)) {
-    if (total.searches >= 3 || Date.now() - started > 60000) break;
+    if (total.searches >= 3 || !dl.enough(60000)) break;
     const name = `${s.query || s.titles}${s.city ? ` in ${s.city}` : ""}`;
     await taskBeat(name);
     // deno-lint-ignore no-explicit-any
-    const r = await runSearchAndRecord(s) as any;
+    const r = await runSearchAndRecord(s, dl) as any;
     if (r.error) { lastError = `${name}: ${r.error}`; continue; }
     total.searches++;
     names.push(name);
@@ -765,7 +772,7 @@ const KIND_RANK: Record<string, number> = { api: 0, webpage: 0, websearch: 1, rs
 function aiAsker(ai: any, offerings: any[], settings: any, market: Market) {
   if (!ai) return null;
   return async (item: { title: string; summary: string }) => {
-    if (budget().ai <= 0) return null;
+    if (budget().ai <= 0 || !clock().enough(25000)) return null;
     budget().ai--;
     try {
       return await aiCheck(ai, item, offerings, settings?.company_name || "our company", marketLabel(market));
@@ -779,19 +786,20 @@ function aiAsker(ai: any, offerings: any[], settings: any, market: Market) {
 
 // The second step: find the buyer's contact for opportunities saved without one.
 // deno-lint-ignore no-explicit-any
-async function enrichStep(ask: ReturnType<typeof aiAsker>, limit: number) {
+async function enrichStep(ask: ReturnType<typeof aiAsker>, limit: number, budgetMs = 45000) {
   const { data: hk } = await db.from("app_secrets").select("secret").eq("name", "hunter_key").maybeSingle();
   return await enrichPending({
     db, hunterKey: hk?.secret ?? null, beat: taskBeat,
     ask: ask ? async (item) => { const v = await ask(item); return v ? { buyer: v.buyer, email: v.email } : null; } : undefined,
-  }, { limit });
+  }, { limit, budgetMs });
 }
 
 // part: "sources" = scan the sources for opportunities (Opportunity Finder agent),
 //       "prospects" = due organisation searches (Web Scout agent), "all" = both (Run now / old schedule)
 // Every part ends with the enrichment step.
 async function run(part: "all" | "sources" | "prospects" = "all") {
-  const started = Date.now();
+  const dl = deadline();
+  orgScratch<{ dl: Deadline }>("finder-clock", () => ({ dl })).dl = dl;
   const { offerings, minScore, autoOn, autoLeadScore, requireContact, settings, market } = await loadBasics();
   const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
   const ask = aiAsker(ai, offerings, settings, market);
@@ -816,7 +824,8 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
 
   // check up to 6 sources at the same time
   const list = part === "prospects" ? [] : sources;
-  for (let b = 0; b < list.length && Date.now() - started < RUN_BUDGET_MS; b += 6) {
+  // a new batch of sources starts only with 50 s left (reading pages and asking the AI takes time)
+  for (let b = 0; b < list.length && dl.enough(50000); b += 6) {
     await taskBeat(list.slice(b, b + 6).map((x) => x.name).slice(0, 3).join(", "));
     await Promise.all(list.slice(b, b + 6).map(async (src) => {
       try {
@@ -944,11 +953,12 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
       link: "/opportunities",
     });
   }
-  const prospects = part === "sources" ? null : await dueProspectSearch().catch((e) => ({ error: String(e?.message ?? e) }));
+  const prospects = part === "sources" ? null : await dueProspectSearch(dl).catch((e) => ({ error: String(e?.message ?? e) }));
   const prospectsSaved = prospects && !("error" in prospects) ? (prospects as { saved?: number }).saved ?? 0 : 0;
   // step 2: contacts for what was saved without one (this run's and earlier ones)
-  const enrich = modern && Date.now() - started < RUN_BUDGET_MS + 15000
-    ? await enrichStep(ask, part === "all" ? 4 : 6).catch((e) => ({ checked: 0, found: 0, not_found: 0, note: String(e?.message ?? e) }))
+  // (one contact lookup can take ~30 s, so a new one starts only with 40 s to spare)
+  const enrich = modern && dl.enough(50000)
+    ? await enrichStep(ask, part === "all" ? 4 : 6, dl.left() - 40000).catch((e) => ({ checked: 0, found: 0, not_found: 0, note: String(e?.message ?? e) }))
     : { checked: 0, found: 0, not_found: 0 };
   // remembered for Settings: proves the schedule is running and shows what the last run did
   const last = part === "prospects"

@@ -493,7 +493,7 @@ const AI_SHAPE = `{
   "exclusions": [string]                 // who is clearly NOT a customer
 }`;
 
-export async function aiProfile(ai: AIConfig, crawl: Crawl): Promise<Profile> {
+export async function aiProfile(ai: AIConfig, crawl: Crawl, timeoutMs = 60000): Promise<Profile> {
   const out = await aiChat(ai, [
     {
       role: "system",
@@ -505,7 +505,7 @@ export async function aiProfile(ai: AIConfig, crawl: Crawl): Promise<Profile> {
         "Answer with one JSON object and nothing else, in this shape:\n" + AI_SHAPE,
     },
     { role: "user", content: siteDigest(crawl) },
-  ], { json: true, maxTokens: 2200, timeoutMs: 60000 });
+  ], { json: true, maxTokens: 2200, timeoutMs });
   const parsed = parseJsonLoose(out);
   if (!parsed || typeof parsed !== "object") throw new Error("The AI model did not answer with JSON");
   const p = sanitizeProfile(parsed, crawl);

@@ -22,9 +22,10 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, validWebhookKey, webhookKey, withCors } from "./security.ts";
 import { runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { runAgentTask, stopRequested, type TaskHandler } from "./tasks.ts";
+import { deadline } from "./deadline.ts";
 import { aiChat, loadAIConfig, parseJsonLoose, type AIConfig } from "./ai.ts";
 import {
-  addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar,
+  addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar, type ProposalDraft, type Temp,
 } from "./extras.ts";
 import {
   cleanOpening, type Ctx, decide, type Decision, firstEmail, followupEmail, newPartOfReply, openingPrompt, replyPrompt, ruleReply, type Slot,
@@ -211,6 +212,7 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
     .order("match_score", { ascending: false }).order("created_at", { ascending: false }).limit(60);
 
   let perRun = Math.min(5, budget.left);
+  const dl = deadline(); // stop before Supabase's time limit; the rest go out on the next run
   for (const opp of opps ?? []) {
     const email = String(opp.contact_email ?? "").trim().toLowerCase();
     if (!EMAIL_RE.test(email)) {
@@ -225,6 +227,7 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
       continue;
     }
     if (perRun <= 0) break;
+    if (!dl.enough(45000)) { out.time_limit = true; break; }
     if (await stopRequested()) { out.stopped = true; break; } // an admin pressed Pause / Stop
 
     const { data: blocked } = await db.from("do_not_contact").select("email").eq("email", email).maybeSingle();
@@ -292,7 +295,9 @@ async function followUps(s: any, k: any, budget: { left: number }, out: any) {
   const { data: opps } = await db.from("opportunities").select("*").eq("bot_stage", "emailed")
     .lt("bot_last_at", new Date(Date.now() - days * 86400000).toISOString()).order("bot_last_at").limit(60);
 
+  const dl = deadline();
   for (const opp of opps ?? []) {
+    if (!dl.enough(40000)) { out.time_limit = true; break; }
     if (await stopRequested()) { out.stopped = true; break; } // an admin pressed Pause / Stop
     const { data: conv } = await db.from("conversations").select("*").eq("id", opp.conversation_id).maybeSingle();
     if (!conv) {
@@ -689,7 +694,9 @@ async function scoreLeads(ids: string[] | null) {
   const { data: leads } = await q;
   let scored = 0;
   let aiUsed = 0;
+  const dl = deadline();
   for (const lead of leads ?? []) {
+    if (!dl.enough(35000)) break; // the rest are scored on the next run
     const { data: conv } = await db.from("conversations").select("id, last_message_at").eq("lead_id", lead.id).order("last_message_at", { ascending: false }).limit(1).maybeSingle();
     let history = "";
     if (conv) {
@@ -697,7 +704,7 @@ async function scoreLeads(ids: string[] | null) {
       history = (msgs ?? []).reverse().map((m: any) => `${m.role === "visitor" ? "Client" : "Us"}: ${String(m.content).slice(0, 400)}`).join("\n");
     }
     const last = [lead.updated_at, conv?.last_message_at].filter(Boolean).sort().at(-1) ?? null;
-    let t = null;
+    let t: Temp | null = null;
     if (ai && aiUsed < 20) {
       try { t = await aiTemperature(ai, lead, history, s.company_name || "our company"); aiUsed++; } catch { /* rules below */ }
     }
@@ -718,7 +725,7 @@ async function draftProposal(leadId: string) {
   const k = await loadKnowledge();
   const offering = k.offerings.find((o: any) => o.id === lead.offering_id) ?? null;
   const ai = await loadAIConfig(db).catch(() => null);
-  let draft = null;
+  let draft: ProposalDraft | null = null;
   if (ai) { try { draft = await aiProposal(ai, lead, offering, s, k.faqs); } catch { /* template below */ } }
   return { draft: draft ?? templateProposal(lead, offering, s.company_name || "our company"), offering, settings: { company_name: s.company_name, website: s.website, contact_phone: s.contact_phone, contact_email: s.contact_email || s.sender_email } };
 }

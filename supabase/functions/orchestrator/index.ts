@@ -25,6 +25,7 @@ import { isCronRequest, teamUser, withCors } from "./security.ts";
 import { tenantClient } from "./tenant.ts";
 import { type AgentTask, runAgentTask, taskBeat, type TaskHandler } from "./tasks.ts";
 import { loadAIConfig } from "./ai.ts";
+import { deadline } from "./deadline.ts";
 import { aiProfile, contentHash, crawlSite, icpSummary, planFromProfile, type Profile, rulesProfile } from "./website.ts";
 
 const cors = {
@@ -68,9 +69,13 @@ async function analyzeWebsite(task: AgentTask) {
     site = made;
   }
 
+  // This runs in the orchestrator's worker, which may already have used part of Supabase's time
+  // limit on earlier check-ins. Reading pages gets what's left minus time for the AI and saving.
+  const dl = deadline();
+  if (!dl.enough(60000)) throw new Error("Not enough time left in this worker to read the website; trying again in a minute");
   await db.from("websites").update({ status: "analysing", last_error: null }).eq("id", site.id);
   try {
-    const crawl = await crawlSite(site.url, { onPage: (u) => taskBeat(u) });
+    const crawl = await crawlSite(site.url, { onPage: (u) => taskBeat(u), deadlineMs: Math.min(70000, dl.left() - 45000) });
     const hash = await contentHash(crawl.pages);
     const { data: oldProfile } = await db.from("business_profiles").select("org_id, edited_at").maybeSingle();
     const now = new Date().toISOString();
@@ -98,7 +103,8 @@ async function analyzeWebsite(task: AgentTask) {
       const ai = await loadAIConfig(db).catch(() => null);
       if (ai) {
         try {
-          profile = await aiProfile(ai, crawl);
+          // the rule-based reading is used if the AI doesn't answer in the time left
+          profile = await aiProfile(ai, crawl, Math.max(10000, Math.min(60000, dl.left() - 10000)));
           method = "ai";
           model = ai.model;
         } catch (e) {

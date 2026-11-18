@@ -55,7 +55,7 @@ begin
       );
       $job$,
       'https://' || project_ref || '.supabase.co/functions/v1/orchestrator',
-      jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', cron_secret)::text
+      jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', "YFk0tRUDphvN47FPmeV5k1rOdzvqatnX5tTzKEWsiVI")::text
     )
   );
 end $$;

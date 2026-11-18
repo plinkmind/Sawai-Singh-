@@ -229,3 +229,27 @@ Not tried against the live WhatsApp API from here: press **Send now** once after
 2. Set the **market**: country, and cities if you only sell in some.
 3. Save the **Serper key** (and Apollo if you use it) in Organisation searches → Keys.
 4. Press **Start automation** (or Save). From then on it runs by itself; results arrive in Opportunities, and Autopilot emails the checked ones when it's on.
+
+## 12. Fix: "The worker stopped before finishing (time limit or restart)"
+
+**Why it happened**
+Supabase stops an Edge Function worker 150 seconds after it starts on the Free plan (400 s on paid plans), and allows 2 s of CPU per request. Background work gets no extra time. Several runs could take longer than that:
+- **Opportunity Finder:** sources were read 6 at a time, and inside a batch every new item could be sent to the AI model one after another (up to 30 s each), web pages followed 8 at a time and a tender PDF read. The time check was only between batches, so one batch could run past the limit.
+- **Web Scout:** up to 3 organisation searches per run; map (Serper/Google) and Apollo searches had no time check at all (up to 60 businesses, a website read for each), and a directory search could take 100 s by itself.
+- **Website analysis** (Master Orchestrator) and **Autopilot** (5 emails with AI-written openings, follow-ups, lead scoring) had the same pattern.
+- Supabase counts the 150 s from when the worker started, and a worker serves several requests, so a run could also land in a worker that had already used part of its time.
+
+**What changed**
+- One clock per run (`_shared/deadline.ts`), counted from the worker's start, ending 25 s before Supabase's limit to leave time to save and report. Every slow step checks it before starting more work: source batches, page and PDF reading, AI checks, contact lookups, each organisation search (map, directory, Apollo, OpenStreetMap), Autopilot emails, follow-ups and lead scoring, and the website reading and its AI call.
+- Work that doesn't fit is **not lost**: sources not read wait for the next hourly run; an organisation search that stops early is saved with what it found and runs again within the hour (the businesses already done are skipped); emails not sent go out on the next run.
+- Sources read per run: 36 → 24 (the rest next hour). AI check per item: 30 s → 20 s at most.
+- If Supabase still stops a worker, the task is reported **at once** with the real reason (time, CPU or memory limit) and retried, instead of hanging for 10 minutes as "worker stopped".
+- Tidied: two unused old pages removed (Events, GetStarted); two type warnings in Autopilot fixed.
+
+**Deploy**
+1. `node scripts/sync-shared.mjs`
+2. `supabase functions deploy finder autopilot orchestrator notify chat`
+3. Push the app: `git add -A && git commit -m "Fix agent time limits" && git push`
+4. **Paid Supabase plan only:** add the secret `FUNCTION_WALL_SECONDS` = `400` (Edge Functions → Secrets) so runs use the longer limit. On the Free plan don't add it.
+
+No SQL this time. The red "Error" on Web Scout and Opportunity Finder clears by itself after their next successful run (within the hour), or press **Run now** on each card.

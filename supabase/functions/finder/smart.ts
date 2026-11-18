@@ -140,7 +140,7 @@ export async function aiCheck(ai: AIConfig, item: { title: string; summary: stri
         '"buyer":"name of the organisation that wants to buy, or null","deadline":"YYYY-MM-DD or null","budget":"amount with currency or null","email":"contact email written in the text, or null"}',
     },
     { role: "user", content: `Title: ${item.title}\nDetails: ${String(item.summary ?? "").slice(0, 2500)}` },
-  ], { json: true, maxTokens: 220, timeoutMs: 30000 });
+  ], { json: true, maxTokens: 220, timeoutMs: 20000 });
   const j = parseJsonLoose(raw);
   if (!j || !["yes", "maybe", "no"].includes(j.fit)) return null;
   const d = typeof j.deadline === "string" && /^\d{4}-\d{2}-\d{2}/.test(j.deadline) ? new Date(`${j.deadline.slice(0, 10)}T18:00:00+05:30`) : null;
