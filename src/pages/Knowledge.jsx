@@ -13,7 +13,7 @@ import { Building, MessageSquareText, Mail, Bot, MessageCircle } from 'lucide-re
 import { supabase } from '../lib/supabase';
 import CrudPage, { Field } from '../components/CrudPage';
 import AutopilotSettings from '../components/AutopilotSettings';
-import ChannelsSettings from '../components/ChannelsSettings';
+import ChannelsSettings, { SecretField } from '../components/ChannelsSettings';
 
 const TABS = [
   { key: 'company', label: 'Company', icon: Building, text: 'Who you are. The bot uses this in every chat and email.' },
@@ -42,9 +42,9 @@ const CHATBOT_FIELDS = [
 ];
 
 const EMAIL_FIELDS = [
-  { key: 'sender_name', label: 'Send emails as (name)', placeholder: 'PlinkMind' },
-  { key: 'sender_email', label: 'Sender email (verified in Brevo)', type: 'email', placeholder: 'sales@plinkmind.world' },
-  { key: 'alert_emails', label: 'Team emails for alerts', placeholder: 'you@plinkmind.world, sales@plinkmind.world', help: 'Comma separated. They get an email when a call is booked and 30 minutes before it.' },
+  { key: 'sender_name', label: 'Send emails as (name)', placeholder: 'Your company' },
+  { key: 'sender_email', label: 'Sender email (verified in Brevo)', type: 'email', placeholder: 'sales@yourcompany.com' },
+  { key: 'alert_emails', label: 'Team emails for alerts', placeholder: 'you@yourcompany.com, sales@yourcompany.com', help: 'Comma separated. They get an email when a call is booked and 30 minutes before it.' },
   { key: 'call_hours', label: 'Call times the bot offers (India time)', placeholder: '11:00,15:00,17:00', help: 'Mon–Sat. The bot offers the next 3 free times, at least 2 hours ahead.' },
   { key: 'daily_email_limit', label: 'Max emails you send by hand per day', type: 'number', help: 'Brevo free allows 300/day. Lower protects your email reputation.' },
   { key: 'finder_min_score', label: 'Opportunity Finder: minimum match %', type: 'number', help: 'Lower = more results, more noise. 35 is a good start.' },
@@ -154,9 +154,33 @@ export default function Knowledge() {
         </>
       )}
 
-      {tab === 'email' && <SettingsForm fields={EMAIL_FIELDS} extra={<TestAlertButton />} />}
+      {tab === 'email' && (
+        <>
+          <BrevoKey />
+          <SettingsForm fields={EMAIL_FIELDS} extra={<TestAlertButton />} />
+        </>
+      )}
       {tab === 'autopilot' && <AutopilotSettings />}
       {tab === 'channels' && <ChannelsSettings />}
+    </div>
+  );
+}
+
+// Each company sends through its own Brevo account (its own verified sender and domain).
+// Without a key here, the server's BREVO_API_KEY secret is used.
+function BrevoKey() {
+  const [has, setHas] = useState(false);
+  const load = () => supabase.from('bot_settings').select('has_secret').eq('id', 1).maybeSingle()
+    .then(({ data }) => setHas(!!data?.has_secret?.brevo_key));
+  useEffect(() => { load(); }, []);
+  return (
+    <div className="card">
+      <h2 className="card-title"><Mail size={16} className="inline-icon" /> Email account (Brevo)</h2>
+      <p className="small muted" style={{ marginTop: -6 }}>
+        Emails to clients, alerts and reports go out through Brevo (free: 300 emails a day). In brevo.com: verify your sender address
+        (Senders, domains → Senders), ideally authenticate your domain so emails don&apos;t land in spam, then SMTP &amp; API → API keys → Generate.
+      </p>
+      <SecretField name="brevo_key" label="Your Brevo API key" has={has} placeholder="xkeysib-…" onSaved={load} />
     </div>
   );
 }

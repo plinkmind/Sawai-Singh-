@@ -1,6 +1,6 @@
 // PlinkMind Sales — Orchestrator: the agent that runs the other agents.
 //
-// Every 2 minutes (schedule, 024_orchestrator_schedule.sql) it:
+// Every 2 minutes (schedule, 030_schedule_setup.sql) it:
 //   1. takes back tasks whose worker went silent, so they are retried
 //   2. queues each agent's repeating task when it is due (per organisation, only while its agents are running)
 //   3. claims the due tasks and hands each one to the function that does the work:

@@ -24,8 +24,9 @@ export const CUSTOMER_IDEAS = {
 
 export const ideasFor = (category = '') => {
   const c = category.toLowerCase();
-  const key = Object.keys(CUSTOMER_IDEAS).find((k) => c.includes(k)) ?? 'vr';
-  return CUSTOMER_IDEAS[key];
+  // no guess for a category we don't know: the client says who buys it (Business profile)
+  const key = Object.keys(CUSTOMER_IDEAS).find((k) => c.includes(k));
+  return key ? CUSTOMER_IDEAS[key] : [];
 };
 
 // kinds of organisations OpenStreetMap can list (same words as the server)

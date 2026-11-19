@@ -23,7 +23,7 @@
 // Deploy: supabase functions deploy finder --no-verify-jwt
 //         (files: index.ts, feeds.ts, match.ts, auto.ts, intent.ts, enrich.ts, web.ts, api.ts, smart.ts, ai.ts, prospects.ts,
 //          security.ts, tenant.ts, tasks.ts)
-// Secret: CRON_SECRET (same text used in 006_schedule.sql)
+// Secret: CRON_SECRET (the same text given to plinkmind_schedule(), 030_schedule_setup.sql)
 //
 // Actions (POST JSON):
 //   { action: "run" }                              → sync automatic sources, check all active sources (cron or team member)
@@ -282,7 +282,7 @@ async function runProspectSearch(search: any, dl: Deadline = deadline()) {
 
   if (provider === "apollo") {
     const apolloKey = key("apollo_key");
-    if (!apolloKey) throw new Error("Add your Apollo.io API key in Find clients → Keys.");
+    if (!apolloKey) throw new Error("Add your Apollo.io API key in Automation → Organisation lists → Keys.");
     const titles = String(search.titles ?? "").split(",").map((t) => t.trim()).filter(Boolean);
     if (!titles.length) throw new Error("Add the job titles to look for, e.g. Principal, Director.");
     const apollo = await creditsState(settings, "apollo");
@@ -354,7 +354,7 @@ async function runProspectSearch(search: any, dl: Deadline = deadline()) {
     const d = directoryById(search.directory);
     if (!d) throw new Error("Choose which business directory to search.");
     const k = key("serper_key");
-    if (!k) throw new Error("Directory searches go through Google via Serper. Add your free Serper API key in Find clients → Keys.");
+    if (!k) throw new Error("Directory searches go through Google via Serper. Add your free Serper API key in Automation → Organisation lists → Keys.");
     const max = Math.min(30, Number(search.max_results) || 20);
     const names = await directoryNames(k, d, String(search.query ?? ""), String(search.city ?? ""), max);
     found = names.length;
@@ -376,11 +376,11 @@ async function runProspectSearch(search: any, dl: Deadline = deadline()) {
     let places;
     if (provider === "serper") {
       const k = key("serper_key");
-      if (!k) throw new Error("Add your Serper API key in Find clients → Keys.");
+      if (!k) throw new Error("Add your Serper API key in Automation → Organisation lists → Keys.");
       places = await serperPlaces(k, text, Math.min(60, Number(search.max_results) || 20), String(search.country || "in"));
     } else {
       const k = key("google_places_key");
-      if (!k) throw new Error("Add your Google Places API key in Find clients → Keys.");
+      if (!k) throw new Error("Add your Google Places API key in Automation → Organisation lists → Keys.");
       places = await googlePlaces(k, text, Math.min(60, Number(search.max_results) || 20), String(search.country || "in"));
     }
     found = places.length;

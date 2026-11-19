@@ -12,7 +12,7 @@ const RANGES = [
   { days: 365, label: 'Last 12 months' },
 ];
 const STEP_LABEL = { first: 'First email', followup: 'Follow-ups', reply: 'Bot replies', manual: 'Sent by the team' };
-const KIND_LABEL = { requirement: 'Tenders & posts', prospect: 'Organisations (Find clients)' };
+const KIND_LABEL = { requirement: 'Tenders & posts', prospect: 'Organisations (organisation lists)' };
 
 const n = (v) => Number(v ?? 0);
 

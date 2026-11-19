@@ -18,6 +18,7 @@ import { aiChat, loadAIConfig } from "./ai.ts";
 import { addToGoogleCalendar, b64, makeIcs, meetingLink } from "./extras.ts";
 import { clientIp, type TeamUser, teamUser, withCors } from "./security.ts";
 import { defaultOrgId, orgIdByPublicKey, runAsOrg, tenantClient } from "./tenant.ts";
+import { emailKey } from "./email.ts";
 import { type Incoming, metaPayloads, type OutReply, parseWebhook, sendMeta, sendWhatsApp, validSignature, waPayloads } from "./channels.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
@@ -231,7 +232,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Team alert email through Brevo (skipped quietly if email isn't set up yet)
 // deno-lint-ignore no-explicit-any
 async function emailTeam(settings: any, subject: string, text: string, attachments?: { name: string; content: string }[], toOverride?: string[]) {
-  const key = Deno.env.get("BREVO_API_KEY");
+  const key = await emailKey(db);
   const to = toOverride ?? String(settings?.alert_emails ?? "").split(/[,;\s]+/).filter((e) => EMAIL_RE.test(e));
   if (!key || !to.length || !EMAIL_RE.test(String(settings?.sender_email ?? ""))) return;
   try {
@@ -290,7 +291,7 @@ async function createCall(conv: any, lead: any, booking: NonNullable<TurnResult[
     ? [{ name: "invite.ics", content: b64(makeIcs({
         uid: call.id, startIso: booking.iso, title: `${k.settings?.company_name || "our company"} × ${call.organization || call.name || "call"}`,
         description: `Call about: ${topic ?? "your requirement"}${call.phone ? `\nPhone: ${call.phone}` : ""}`,
-        url: meet, organizer: String(k.settings.sender_email), attendee: call.email,
+        url: meet, organizer: String(k.settings.sender_email), attendee: call.email, company: k.settings?.company_name,
       })) }]
     : undefined;
   await emailTeam(k.settings, `📞 ${title}`, `${title}\n\n${bodyFull}${site ? `\n\nOpen: ${site}/calls` : ""}`, invite);

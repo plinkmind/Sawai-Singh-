@@ -38,7 +38,9 @@ const IDEAS: Record<string, string[]> = {
 const ideas = (o: { category?: string | null; name?: string | null }, india: boolean) => {
   const c = String(o.category || o.name || "").toLowerCase();
   const table = india ? IDEAS_IN : IDEAS;
-  return table[Object.keys(table).find((k) => c.includes(k)) ?? "vr"];
+  // no guess for a category we don't know: "Who buys it" in the Business profile decides
+  const key = Object.keys(table).find((k) => c.includes(k));
+  return key ? table[key] : [];
 };
 
 export const customersFor = (o: { target_customers?: string | null; category?: string | null; name?: string | null }, india: boolean) => {
@@ -135,7 +137,11 @@ export function wantedSearches(
     seen.add(k);
     return true;
   });
-  const note = skipped.length ? `Not searched yet: ${skipped.slice(0, 4).join(", ")}. Save a free Serper key (Organisation searches → Keys) to search these.` : null;
+  const unknown = offerings.filter((off) => !customersFor(off, india).length).map((off) => off.name).filter(Boolean);
+  const note = [
+    skipped.length ? `Not searched yet: ${skipped.slice(0, 4).join(", ")}. Save a free Serper key (Automation → Organisation lists → Keys) to search these.` : "",
+    unknown.length ? `Write "Who buys it" for ${unknown.slice(0, 3).join(", ")} (Business profile) so organisation lists can be made for ${unknown.length === 1 ? "it" : "them"}.` : "",
+  ].filter(Boolean).join(" ") || null;
   return { searches: unique.slice(0, LIMIT.lists), note };
 }
 

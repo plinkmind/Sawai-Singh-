@@ -10,8 +10,11 @@
     "sync:shared": "node scripts/sync-shared.mjs",
     "check:shared": "node scripts/sync-shared.mjs --check",
     "test": "node --test --experimental-strip-types --import ./tests/setup/register.mjs \"tests/*.test.mjs\" \"tests/db/*.test.mjs\"",
-    "check": "npm run check:shared && npm test && npm run build",
-    "test:e2e": "node tests/e2e/run.mjs"
+    "check": "npm run check:shared && npm run check:install && npm test && npm run build",
+    "test:e2e": "node tests/e2e/run.mjs",
+    "check:functions": "node scripts/check-functions.mjs",
+    "build:install": "node scripts/build-install-sql.mjs",
+    "check:install": "node scripts/build-install-sql.mjs --check"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",

@@ -91,7 +91,7 @@ export default function ChannelsSettings() {
       <h2 className="card-title"><MessageCircle size={18} className="inline-icon" /> Channels — Messenger, Instagram & WhatsApp</h2>
       <p className="small muted" style={{ marginTop: -6 }}>
         People who message your Facebook Page, Instagram business account or WhatsApp number get the same bot as your website:
-        answers, buttons, call booking and leads. Step-by-step setup: <b>SETUP-CHANNELS.md</b>.
+        answers, buttons, call booking and leads. Step-by-step setup: <b>docs/CHANNELS.md</b>.
       </p>
 
       <div className="ch-status">

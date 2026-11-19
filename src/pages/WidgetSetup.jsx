@@ -46,13 +46,8 @@ export default function WidgetSetup() {
       </div>
 
       <div className="card">
-        <h2 className="card-title">Marketing pages</h2>
-        <p className="muted">Public pages with the chatbot built in. Toolkit downloads appear in Leads (source: landing) and in the Inbox.</p>
-        <ul className="steps">
-          <li><a className="link" href="/schools" target="_blank" rel="noreferrer">{origin}/schools</a> — landing page for schools</li>
-          <li><a className="link" href="/vr-lab-for-schools" target="_blank" rel="noreferrer">{origin}/vr-lab-for-schools</a> — SEO article</li>
-          <li>On any website, a button can open the chat into the demo flow: <code>{"onclick=\"PlinkMindChat.open('I want to book a demo')\""}</code></li>
-        </ul>
+        <h2 className="card-title">4. Open the chat from a button</h2>
+        <p className="muted">Any button on your website can open the chat straight into booking a call: <code>{"onclick=\"PlinkMindChat.open('I want to book a call')\""}</code></p>
       </div>
     </div>
   );

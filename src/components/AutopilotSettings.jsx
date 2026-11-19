@@ -36,7 +36,7 @@ const mainFields = [
   { key: 'followup_days', label: 'Follow up after (days without reply)', type: 'number' },
   { key: 'max_followups', label: 'Follow-ups before moving to Waste', type: 'number', help: '1 = one reminder, then Waste if still silent.' },
   { key: 'bot_signature', label: 'Bot signs emails as', placeholder: 'PlinkMind Sales Assistant' },
-  { key: 'autopilot_test_email', label: 'Test mode: send every bot email to this address instead', type: 'email', placeholder: 'you@plinkmind.world',
+  { key: 'autopilot_test_email', label: 'Test mode: send every bot email to this address instead', type: 'email', placeholder: 'you@yourcompany.com',
     help: 'Leave empty to send to real clients. In test mode the subject shows who it was meant for.' },
 ];
 
@@ -167,8 +167,8 @@ export default function AutopilotSettings() {
 
       <h3 className="ap-sub">Receive replies automatically</h3>
       <div className="form-grid">
-        <Field field={{ key: 'reply_domain', label: 'Reply address domain', placeholder: 'reply.plinkmind.world',
-          help: 'Add the 2 MX records for it (see SETUP-AUTOPILOT.md), Save, then click Connect replies. Without this, paste replies in the Inbox.' }}
+        <Field field={{ key: 'reply_domain', label: 'Reply address domain', placeholder: 'reply.yourcompany.com',
+          help: 'Add the 2 MX records for it (docs/AUTOPILOT.md, step 4), Save, then click Connect replies. Without this, paste replies in AI Conversations.' }}
           value={s.reply_domain} onChange={set} />
         <div className="field">
           <span>Status</span>

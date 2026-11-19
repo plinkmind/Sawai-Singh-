@@ -102,7 +102,7 @@ export default function Team() {
         <div className="card">
           <h2 className="card-title"><ShieldCheck size={16} className="inline-icon" /> Roles</h2>
           <p className="small" style={{ margin: '0 0 6px' }}><b>Admin</b> — everything, including Setup pages, Sources, this page, and deleting leads.</p>
-          <p className="small" style={{ margin: 0 }}><b>Rep</b> — Opportunities, Find clients, Outreach, Inbox, Calls, Leads, Insights and Email performance. Can't change setup or delete leads.</p>
+          <p className="small" style={{ margin: 0 }}><b>Rep</b> — Dashboard, Opportunities, Leads, AI Conversations, Meetings, Insights and Email performance. Can't see Automation, change setup or delete leads.</p>
         </div>
       </div>
 
@@ -173,7 +173,7 @@ export default function Team() {
           </>}>
           <form id="invite-form" className="form-grid" onSubmit={invite}>
             <label className="field"><span>Email</span>
-              <input type="email" required value={inviting.email} onChange={(e) => setInviting((p) => ({ ...p, email: e.target.value }))} placeholder="name@plinkmind.world" />
+              <input type="email" required value={inviting.email} onChange={(e) => setInviting((p) => ({ ...p, email: e.target.value }))} placeholder="name@yourcompany.com" />
             </label>
             <label className="field"><span>Name</span>
               <input value={inviting.name} onChange={(e) => setInviting((p) => ({ ...p, name: e.target.value }))} placeholder="Ravi Kumar" />

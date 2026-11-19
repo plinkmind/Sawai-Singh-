@@ -17,7 +17,8 @@ const SHARED = {
   'security.ts': ['chat', 'finder', 'notify', 'autopilot', 'orchestrator'],
   'tenant.ts': ['chat', 'finder', 'notify', 'autopilot', 'orchestrator'],
   'tasks.ts': ['finder', 'notify', 'autopilot', 'orchestrator'],
-  'deadline.ts': ['finder', 'notify', 'autopilot', 'orchestrator'],
+  'deadline.ts': ['finder', 'autopilot', 'orchestrator'],
+  'email.ts': ['chat', 'notify', 'autopilot'],
 };
 const header = (name) =>
   `// GENERATED from supabase/functions/_shared/${name} by npm run sync:shared. Do not edit here.\n`;

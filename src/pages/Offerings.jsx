@@ -4,17 +4,17 @@ import CrudPage from '../components/CrudPage';
 import Modal from '../components/Modal';
 import { supabase } from '../lib/supabase';
 
-const CATEGORIES = ['VR/XR', 'Education', 'Drone', 'Real Estate', 'Healthcare', 'Defence', 'Other'];
+const CATEGORIES = ['Education', 'Healthcare', 'Real Estate', 'Construction', 'Manufacturing', 'Software & IT', 'Professional services', 'Marketing & events', 'Hospitality', 'Retail', 'Drone', 'Defence', 'VR/XR', 'Other'];
 
 const fields = [
-  { key: 'name', label: 'Name', required: true, placeholder: 'e.g. VR Classroom Lab' },
+  { key: 'name', label: 'Name', required: true, placeholder: 'e.g. Solar rooftop installation' },
   { key: 'category', label: 'Category', type: 'select', options: CATEGORIES.map((v) => ({ value: v, label: v })), help: 'The category decides which searches the Opportunity Finder runs for this offering.' },
   { key: 'description', label: 'Description', type: 'textarea', help: 'What it is, in plain words. The chatbot uses this to explain the offering.' },
   { key: 'use_cases', label: 'Use cases', type: 'textarea' },
   { key: 'target_customers', label: 'Best for (target customers)', placeholder: 'Schools, hospitals, builders…' },
   { key: 'price_range', label: 'Price range', placeholder: 'Leave empty if the bot should not quote prices' },
   { key: 'link', label: 'Link (brochure / page)', type: 'url' },
-  { key: 'keywords', label: 'Finder keywords (comma separated)', placeholder: 'e.g. vr lab, smart class, atal tinkering', help: 'Optional. Extra words to search for. Left empty, the finder picks them from the description.' },
+  { key: 'keywords', label: 'Finder keywords (comma separated)', placeholder: 'e.g. rooftop solar, solar EPC, net metering', help: 'Optional. Extra words to search for. Left empty, the finder picks them from the description.' },
   { key: 'active', label: 'Active — the chatbot can recommend it and the finder searches for it', type: 'checkbox' },
 ];
 
@@ -41,7 +41,7 @@ function ImportWebsite({ onAdded }) {
 
   useEffect(() => {
     supabase.from('bot_settings').select('website_url').eq('id', 1).maybeSingle()
-      .then(({ data }) => setUrl(data?.website_url || 'https://plinkmind.world'));
+      .then(({ data }) => setUrl(data?.website_url || ''));
   }, []);
 
   const read = async (e) => {
@@ -94,7 +94,7 @@ function ImportWebsite({ onAdded }) {
             </button>
           </> : null}>
           <form className="row" onSubmit={read} style={{ marginBottom: 12 }}>
-            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://plinkmind.world" style={{ flex: 1, minWidth: 220 }} />
+            <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://yourcompany.com" style={{ flex: 1, minWidth: 220 }} />
             <button className="btn primary" disabled={busy}>{busy ? 'Reading…' : 'Read website'}</button>
           </form>
           {busy && <p className="muted small">Reading your home page and up to 8 linked pages… this takes about 20 seconds.</p>}

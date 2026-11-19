@@ -16,7 +16,7 @@ import { supabase, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
 import { Field } from '../components/CrudPage';
 import { invokeFn as invoke } from '../components/AutopilotSettings';
-import { ALERT_IDEAS } from '../finder/drafts';
+import { alertIdeas } from '../finder/drafts';
 import { API_TEMPLATES } from '../finder/platforms';
 import { CATALOG, GROUPS, savedFor, sourceRow, ownSources, needOf } from '../finder/catalog';
 import { SecretField } from '../components/ChannelsSettings';
@@ -66,7 +66,7 @@ function SaveButtonCard() {
       <ol className="small save-steps">
         <li>Show your browser's bookmarks bar (Chrome: <b>Ctrl + Shift + B</b>).</li>
         <li>Drag this button onto the bookmarks bar: <a ref={ref} className="btn sm primary bookmarklet" onClick={(e) => e.preventDefault()} title="Drag me to your bookmarks bar"><Bookmark size={14} /> Save to PlinkMind</a></li>
-        <li>While scrolling, when you see a post like "looking for a VR vendor", <b>select its text</b> and click the bookmark. A small window saves it, shows the match % and writes your reply.</li>
+        <li>While scrolling, when you see a post like "looking for a vendor for …", <b>select its text</b> and click the bookmark. A small window saves it, shows the match % and writes your reply.</li>
       </ol>
       <p className="small muted" style={{ marginBottom: 0 }}>
         You do the scrolling, so your accounts stay safe. On a phone: copy the post, then open <a className="link" href="/save" target="_blank" rel="noreferrer">{origin}/save</a> and paste it.
@@ -77,7 +77,7 @@ function SaveButtonCard() {
 
 // ───────────── Sources tab ─────────────
 const sourceFields = [
-  { key: 'name', label: 'Name', required: true, placeholder: 'e.g. Google Alert · VR lab tender' },
+  { key: 'name', label: 'Name', required: true, placeholder: 'e.g. Google Alert · solar tender' },
   { key: 'kind', label: 'Type', type: 'select', options: [
     { value: 'webpage', label: 'Website page (watch for new items)' },
     { value: 'rss', label: 'Google Alert / RSS feed' },
@@ -135,7 +135,7 @@ function ApiForm({ editing, setEditing }) {
       </label>
       <label className="field">
         <span>Search words</span>
-        <input value={editing.query ?? ''} placeholder="Leave empty to use your offerings — or e.g. VR lab tender, drone survey"
+        <input value={editing.query ?? ''} placeholder="Leave empty to use your offerings — or e.g. solar tender, CCTV installation"
           onChange={(e) => setEditing((p) => ({ ...p, query: e.target.value }))} />
         <small className="muted">Comma = separate searches (up to 5 per check).</small>
       </label>
@@ -602,7 +602,8 @@ function Sources({ offerings }) {
               <li>Right-click the RSS icon next to the alert, <b>Copy link address</b>, and paste it above.</li>
             </ol>
             <div className="ideas">
-              {ALERT_IDEAS.map((g) => (
+              {alertIdeas(offerings).length === 0 && <p className="small muted">Add your offerings (Settings → Business profile) to get ready-made alert searches here.</p>}
+              {alertIdeas(offerings).map((g) => (
                 <div key={g.offering}><b className="small">{g.offering}</b><div className="chips" style={{ marginTop: 6 }}>{g.terms.map((t) => <CopyChip key={t} text={t} />)}</div></div>
               ))}
             </div>

@@ -140,7 +140,8 @@ export async function readPdf(url: string, ua: string): Promise<string> {
     }
     return text.replace(/\s+/g, " ").trim().slice(0, 8000);
   } finally {
-    try { await pdf.destroy(); } catch { /* freed already */ }
+    // deno-lint-ignore no-explicit-any
+    try { await (pdf as any).destroy?.(); } catch { /* freed already */ }
   }
 }
 

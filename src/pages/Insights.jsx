@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Lightbulb, FlaskConical, ClipboardCheck, Check, Trophy, Send } from 'lucide-react';
+import { Lightbulb, ClipboardCheck, Check, Trophy, Send } from 'lucide-react';
 import { supabase, inr } from '../lib/supabase';
-import { AB_TEST_ON, headlineVariants } from '../marketing/schoolsContent';
 
 const RANGES = [
   { days: 7, label: 'Last 7 days' },
@@ -9,14 +8,10 @@ const RANGES = [
   { days: 90, label: 'Last 90 days' },
 ];
 
+// where a visitor came from (the ?ref= on a link to your chat or website)
 const REF_LABEL = {
-  'seq-a': 'Outreach · Seq A (principals)',
-  'seq-b': 'Outreach · Seq B (coordinators)',
-  'seq-c': 'Outreach · Seq C (school groups)',
-  dm: 'LinkedIn DMs',
-  community: 'Community posts',
-  opp: 'Opportunity Finder emails',
-  direct: 'Direct / website / search',
+  opp: 'Autopilot emails',
+  direct: 'Website / direct / search',
 };
 const refLabel = (r) => REF_LABEL[r] ?? r;
 
@@ -95,12 +90,11 @@ const n = (v) => Number(v) || 0;
 
 // Weekly review checklist (Agent Epsilon)
 const CHECKS = [
-  { key: 'landing', label: 'Landing page: visitors, toolkit downloads, download rate' },
-  { key: 'chatbot', label: 'Chatbot: chats started, leads captured, demos booked' },
-  { key: 'emails', label: 'Emails: open and click rate per email; where clicks drop most' },
-  { key: 'linkedin', label: 'LinkedIn: impressions, comments, DMs per post; top 2 hooks' },
-  { key: 'outreach', label: 'Outreach: schools contacted, replies, demos booked' },
-  { key: 'pipeline', label: 'Pipeline: demos done → proposals → won; most common objection' },
+  { key: 'sources', label: 'Sources: which ones brought leads (scoreboard above); turn off the ones that bring nothing' },
+  { key: 'chatbot', label: 'Chatbot: chats, contacts left, calls booked; add FAQs for what it couldn\'t answer (Health Monitor)' },
+  { key: 'emails', label: 'Emails: open, click and reply rate (Email performance); where replies drop' },
+  { key: 'leads', label: 'Leads: every new lead called within 24 hours; next step written on each' },
+  { key: 'pipeline', label: 'Pipeline: meetings → proposals → won; the most common objection and its answer' },
 ];
 
 const weekStart = (d = new Date()) => {
@@ -111,33 +105,6 @@ const weekStart = (d = new Date()) => {
 };
 const fmtWeek = (s) => new Date(`${s}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 
-// Two-proportion z-test: is the best variant really better than the runner-up?
-function abVerdict(rows) {
-  const MIN_VISITORS = 100;
-  const MIN_LEADS = 10;
-  if (rows.length < 2) return { tone: 'muted', text: 'Not enough data yet — results appear once visitors arrive.' };
-  const ranked = [...rows].sort((a, b) => b.rate - a.rate);
-  const [best, next] = ranked;
-  const totalLeads = rows.reduce((s, r) => s + r.leads, 0);
-  const short = rows.filter((r) => r.visitors < MIN_VISITORS);
-  if (short.length || totalLeads < MIN_LEADS) {
-    const need = Math.max(0, ...rows.map((r) => MIN_VISITORS - r.visitors));
-    return {
-      tone: 'muted',
-      text: `Keep it running. Each headline needs ${MIN_VISITORS}+ visitors and the test ${MIN_LEADS}+ leads before deciding${need ? ` (about ${need} more visitors on the smallest)` : ''}.`,
-    };
-  }
-  const p = (best.leads + next.leads) / (best.visitors + next.visitors);
-  const se = Math.sqrt(p * (1 - p) * (1 / best.visitors + 1 / next.visitors));
-  const z = se ? (best.rate - next.rate) / se : 0;
-  if (z >= 1.96) {
-    return {
-      tone: 'good',
-      text: `Headline ${best.variant.toUpperCase()} is the likely winner (95% confidence). Put it in hero.headline in schoolsContent.js and set AB_TEST_ON = false.`,
-    };
-  }
-  return { tone: 'muted', text: `Headline ${best.variant.toUpperCase()} is ahead, but not clearly yet. Keep it running.` };
-}
 
 function Funnel({ steps }) {
   const top = Math.max(1, steps[0]?.value ?? 1);
@@ -241,30 +208,17 @@ export default function Insights() {
   }, [days]);
 
   const t = data?.totals ?? {};
-  const variants = useMemo(() => (data?.by_variant ?? []).map((r) => ({
-    ...r, visitors: n(r.visitors), leads: n(r.leads), toolkit: n(r.toolkit), demos: n(r.demos),
-    rate: n(r.visitors) ? n(r.leads) / n(r.visitors) : 0,
-  })), [data]);
-  const verdict = abVerdict(variants);
 
   // Agent Epsilon: automatic hints from the numbers
   const hints = useMemo(() => {
     if (!data) return [];
     const out = [];
     const v = n(t.visitors), l = n(t.leads), d = n(t.demos), w = n(t.won), c = n(t.chats);
-    if (v >= 50 && l / v < 0.02) out.push('Fewer than 2% of visitors become leads. Test a stronger headline (see the A/B test) or move the toolkit form higher on the page.');
-    if (c >= 10 && l / c < 0.3) out.push('Many chats end without contact details. Add FAQs for the questions visitors ask most (Bot knowledge), so the bot can answer and then offer a demo.');
-    if (l >= 10 && d / l < 0.15) out.push('Leads are not booking demos. Call every new lead within 24 hours, and check email 5 of the nurture sequence.');
-    if (d >= 5 && w === 0) out.push('Demos are happening but none have closed yet. Note the most common objection in each lead and answer it in your proposal and FAQs.');
-    for (const s of data.outreach ?? []) {
-      if (n(s.contacted) >= 20 && n(s.replied) / n(s.contacted) < 0.05) {
-        out.push(`Sequence ${s.sequence} has under 5% replies from ${s.contacted} people. Try a new first line (variants are in the growth doc) and make the personal hooks more specific.`);
-      }
-      if (n(s.contacted) >= 10 && n(s.opted_out) / n(s.contacted) > 0.1) {
-        out.push(`More than 10% of Sequence ${s.sequence} prospects opted out. Check that you are reaching the right role and that step 1 leads with something useful.`);
-      }
-    }
-    if (!out.length && v + l === 0) out.push('No visitors or leads in this period yet. Share /schools in your LinkedIn posts and outreach to start the data flowing.');
+    if (v >= 50 && l / v < 0.02) out.push('Fewer than 2% of visitors become leads. Put the chat on more pages of your website, and let the AI model lead the chat (Bot knowledge) so visitors get answers first.');
+    if (c >= 10 && l / c < 0.3) out.push('Many chats end without contact details. Add FAQs for the questions visitors ask most (Bot knowledge; the Health Monitor lists the ones the bot couldn\'t answer).');
+    if (l >= 10 && d / l < 0.15) out.push('Leads are not booking meetings. Call every new lead within 24 hours, and offer more call times in Bot knowledge → Call hours.');
+    if (d >= 5 && w === 0) out.push('Meetings are happening but none have closed yet. Note the most common objection on each lead and answer it in your proposal and FAQs.');
+    if (!out.length && v + l === 0) out.push('No visitors or leads in this period yet. Add the chat to your website (Settings → Website widget) and start the agents (Automation).');
     if (!out.length) out.push('No obvious drop-off in this period. Keep the current plan and review again next Monday.');
     return out;
   }, [data, t]);
@@ -274,7 +228,7 @@ export default function Insights() {
       <div className="page-head">
         <div>
           <h1>Insights</h1>
-          <p className="muted">How visitors become leads, demos and sales — and what to improve next.</p>
+          <p className="muted">How visitors and opportunities become leads, meetings and sales — and what to improve next.</p>
         </div>
         <div className="row" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <ReportButton />
@@ -297,11 +251,11 @@ export default function Insights() {
               <Funnel steps={[
                 { label: 'Visitors', value: n(t.visitors) },
                 { label: 'Leads', value: n(t.leads) },
-                { label: 'Demos booked', value: n(t.demos) },
+                { label: 'Meetings booked', value: n(t.demos) },
                 { label: 'Won', value: n(t.won) },
               ]} />
               <p className="small muted" style={{ marginBottom: 0 }}>
-                Also: {n(t.chats)} people chatted with the bot · {n(t.toolkit)} downloaded the toolkit. Visitors = people who opened /schools, the article or the chat.
+                Also: {n(t.chats)} people chatted with the bot. Visitors = people who opened a page with your chat on it.
               </p>
             </div>
             <div className="card">
@@ -315,12 +269,12 @@ export default function Insights() {
             {(data.by_ref ?? []).length === 0 ? <p className="small muted">No visitors in this period yet.</p> : (
               <div className="table-scroll">
                 <table className="otable">
-                  <thead><tr><th>Source</th><th>Visitors</th><th>Chatted</th><th>Toolkit</th><th>Leads</th><th>Demos</th><th>Lead rate</th></tr></thead>
+                  <thead><tr><th>Source</th><th>Visitors</th><th>Chatted</th><th>Leads</th><th>Meetings</th><th>Lead rate</th></tr></thead>
                   <tbody>
                     {data.by_ref.map((r) => (
                       <tr key={r.ref}>
                         <td><b>{refLabel(r.ref)}</b></td>
-                        <td>{n(r.visitors)}</td><td>{n(r.chats)}</td><td>{n(r.toolkit)}</td>
+                        <td>{n(r.visitors)}</td><td>{n(r.chats)}</td>
                         <td>{n(r.leads)}</td><td>{n(r.demos)}</td><td>{pct(n(r.leads), n(r.visitors))}</td>
                       </tr>
                     ))}
@@ -330,47 +284,12 @@ export default function Insights() {
             )}
           </div>
 
-          <div className="card">
-            <h2 className="card-title"><FlaskConical size={16} className="inline-icon" /> Landing headline A/B test {AB_TEST_ON ? <span className="tag green-tag">Running</span> : <span className="tag muted-tag">Off</span>}</h2>
-            <div className="table-scroll">
-              <table className="otable">
-                <thead><tr><th>Headline</th><th>Visitors</th><th>Toolkit</th><th>Leads</th><th>Demos</th><th>Lead rate</th></tr></thead>
-                <tbody>
-                  {Object.entries(headlineVariants).map(([k, text]) => {
-                    const r = variants.find((x) => x.variant === k) ?? { visitors: 0, toolkit: 0, leads: 0, demos: 0 };
-                    return (
-                      <tr key={k}>
-                        <td><b>{k.toUpperCase()}</b> <span className="muted">“{text}”</span></td>
-                        <td>{r.visitors}</td><td>{r.toolkit}</td><td>{r.leads}</td><td>{r.demos}</td><td>{pct(r.leads, r.visitors)}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <div className={`verdict ${verdict.tone}`}>{verdict.tone === 'good' && <Check size={15} />} {verdict.text}</div>
-          </div>
-
-          <div className="two-col">
-            <div className="card">
-              <h2 className="card-title">Outreach sequences</h2>
-              <div className="table-scroll"><table className="otable">
-                <thead><tr><th>Sequence</th><th>Messages</th><th>People</th><th>Replied</th><th>Reply rate</th><th>Opted out</th></tr></thead>
-                <tbody>
-                  {(data.outreach ?? []).map((s) => (
-                    <tr key={s.sequence}>
-                      <td><b>Seq {s.sequence}</b></td><td>{n(s.sent)}</td><td>{n(s.contacted)}</td><td>{n(s.replied)}</td>
-                      <td>{pct(n(s.replied), n(s.contacted))}</td><td>{n(s.opted_out)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
-            </div>
+          <div>
             <div className="card">
               <h2 className="card-title">New leads by source</h2>
               {(data.leads_by_source ?? []).length === 0 ? <p className="small muted">No new leads in this period.</p> : (
                 <div className="table-scroll"><table className="otable">
-                  <thead><tr><th>Source</th><th>Leads</th><th>Demos</th><th>Won</th><th>Won value</th></tr></thead>
+                  <thead><tr><th>Source</th><th>Leads</th><th>Meetings</th><th>Won</th><th>Won value</th></tr></thead>
                   <tbody>
                     {data.leads_by_source.map((s) => (
                       <tr key={s.source}><td><b>{s.source}</b></td><td>{n(s.leads)}</td><td>{n(s.demos)}</td><td>{n(s.won)}</td><td>{inr(s.won_value)}</td></tr>

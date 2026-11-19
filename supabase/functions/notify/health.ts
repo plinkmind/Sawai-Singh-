@@ -210,7 +210,7 @@ export function healthCheck(s: Snapshot): Finding[] {
     const quiet = s.lastFinished ? s.now - new Date(s.lastFinished).getTime() : Infinity;
     if (quiet > 3 * HOUR) out.push({ id: "schedule", level: "problem", area: "automation", link: "/automation/agents",
       title: "The agents are switched on, but nothing has run for hours",
-      detail: "The 2-minute schedule is probably not reaching the orchestrator. Run supabase/migrations/024_orchestrator_schedule.sql with your project ref and CRON_SECRET (UPDATE-BATCH6.md, section 2)." });
+      detail: "The 2-minute schedule is probably not reaching the orchestrator. In the Supabase SQL editor run: select * from plinkmind_schedule_status(); (401 = the CRON_SECRET differs; no rows = run plinkmind_schedule(...) as in the Setup guide)." });
   }
   if (s.stuckTasks > 0) out.push({ id: "stuck_tasks", level: "warning", area: "automation", link: "/automation/agents",
     title: `${plural(s.stuckTasks, "task was", "tasks were")} stuck`, detail: "A task stopped answering part-way.", fix: { kind: "recover_tasks" },
@@ -268,7 +268,7 @@ export function healthCheck(s: Snapshot): Finding[] {
   const sender = String(st.sender_email ?? "").trim();
   if (st.autopilot_on && (!s.brevoReady || !EMAIL.test(sender))) out.push({ id: "email_setup", level: "problem", area: "email", link: "/settings/knowledge",
     title: "Autopilot is on, but emails can't be sent",
-    detail: !s.brevoReady ? "The BREVO_API_KEY secret is not set on the server (Supabase → Edge Functions → Secrets)." : "Add a sender email address in Settings → Bot knowledge." });
+    detail: !s.brevoReady ? "No Brevo API key: save yours in Settings → Bot knowledge → Email (or set the BREVO_API_KEY secret on the server)." : "Add a sender email address in Settings → Bot knowledge." });
   const alerts = String(st.alert_emails ?? "").split(/[,;\s]+/).map((e) => e.trim()).filter(Boolean);
   const good = alerts.filter((e) => EMAIL.test(e));
   if (alerts.length && good.length && good.length < alerts.length) out.push({ id: "alert_emails", level: "warning", area: "email", link: "/settings/knowledge",

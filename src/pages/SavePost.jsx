@@ -61,7 +61,7 @@ export default function SavePost() {
             <input required value={form.url} placeholder="https://www.linkedin.com/posts/…" onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))} />
           </label>
           <label className="field"><span>Title</span>
-            <input value={form.title} placeholder="e.g. School in Jaipur looking for VR lab vendor" onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} />
+            <input value={form.title} placeholder="e.g. Hospital in Jaipur looking for a CCTV vendor" onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} />
           </label>
           <label className="field"><span>What they need (paste the post text)</span>
             <textarea rows={7} value={form.text} placeholder="Paste the post: what they need, where, contact details, last date…" onChange={(e) => setForm((f) => ({ ...f, text: e.target.value }))} />

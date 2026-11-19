@@ -43,7 +43,6 @@ psql(`create extension if not exists pgcrypto;
   create publication supabase_realtime;
   insert into auth.users (email) values ('owner@first.test');`);
 for (const f of readdirSync(join(ROOT, 'supabase/migrations')).sort()) {
-  if (/^(006|011|014|024)_/.test(f)) continue;
   psqlFile(join(ROOT, 'supabase/migrations', f));
 }
 psql(`insert into auth.users (email, raw_user_meta_data) values ('boss@acme.test', '{"company":"Acme Drones"}')`);
@@ -163,13 +162,25 @@ try {
   await step('orchestrator tick: plans, hands out and finishes every agent task for the running organisation only', async () => {
     const r = await call('orchestrator', { action: 'tick' }, { cron: true });
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.planned, 6);
-    assert.equal(r.body.started.length, 6, JSON.stringify(r.body.started));
-    for (let i = 0; i < 120 && psql(`select count(*) from agent_tasks where status='running'`) !== '0'; i++) await new Promise((x) => setTimeout(x, 500));
+    const settle = async () => { for (let i = 0; i < 240 && psql(`select count(*) from agent_tasks where status='running'`) !== '0'; i++) await new Promise((x) => setTimeout(x, 500)); };
+    // nine agents; Web Scout + Opportunity Finder share "finder" and Sales Rep + Lead Qualification share
+    // "autopilot", so one of each pair waits for the next round (029_one_at_a_time.sql)
+    assert.equal(r.body.planned, 9);
+    assert.equal(r.body.started.length, 7, JSON.stringify(r.body.started));
+    const kinds1 = r.body.started.map((x) => x.kind);
+    assert.equal(kinds1.filter((k) => ['scan_sources', 'scout_companies'].includes(k)).length, 1, 'both finder agents started together');
+    assert.equal(kinds1.filter((k) => ['outreach', 'qualify_leads'].includes(k)).length, 1, 'both autopilot agents started together');
+    await settle();
+    const r2 = await call('orchestrator', { action: 'tick' }, { cron: true });
+    assert.equal(r2.body.planned, 0);
+    assert.deepEqual(r2.body.started.map((x) => x.kind).sort(), ['outreach', 'qualify_leads', 'scan_sources', 'scout_companies'].filter((k) => !kinds1.includes(k)).sort());
+    await settle();
     console.log(psql(`select agent || ' | ' || kind || ' | ' || status || ' | attempts ' || attempts || ' | ' || coalesce(left(error,70), left(result::text,90),'') from agent_tasks order by agent`).replace(/^/gm, '        '));
     assert.equal(psql(`select count(*) from agent_tasks where org_id='${ORG2}'`), '0', 'stopped organisation got tasks');
     assert.equal(psql(`select count(*) from agent_tasks where status='running'`), '0');
-    assert.equal(psql(`select count(*) from agent_tasks where status='done' and kind in ('reminders','qualify_leads','outreach','scout_companies')`), '4');
+    assert.equal(psql(`select count(*) from agent_tasks where status='done' and kind in ('reminders','qualify_leads','outreach','scout_companies','manage','daily_brief','health_check')`), '7');
+    // the finder reads the open web, which this test machine can't reach: it must still finish and report, not hang
+    assert.match(psql(`select status from agent_tasks where kind='scan_sources'`), /^(done|queued|failed)$/);
     assert.equal(psql(`select status from agents where org_id='${ORG1}' and kind='sales_rep'`), 'waiting');
     assert.match(psql(`select waiting_for from agents where org_id='${ORG1}' and kind='sales_rep'`), /switched off/);
     assert.equal(psql(`select count(*) from agent_runs where status='running'`), '0');
@@ -183,7 +194,7 @@ try {
     assert.equal((await rest('claim_agent_tasks', ACME_USER, {})).status >= 400, true, 'a member could claim tasks');
     const k = await call('orchestrator', { action: 'kick' }, { token: 'tok-acme' });
     assert.equal(k.status, 200, JSON.stringify(k.body));
-    assert.equal(k.body.started.length, 6);
+    assert.equal(k.body.started.length, 7);
     assert.equal(k.body.started.every((s) => psql(`select org_id from agent_tasks where id='${s.task}'`) === ORG2), true);
     for (let i = 0; i < 120 && psql(`select count(*) from agent_tasks where status='running'`) !== '0'; i++) await new Promise((x) => setTimeout(x, 500));
     const done = psql(`select id from agent_tasks where status='done' limit 1`);

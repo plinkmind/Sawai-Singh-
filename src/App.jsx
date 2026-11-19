@@ -37,15 +37,13 @@ const SavePost = lazy(() => import('./pages/SavePost'));
 const Proposal = lazy(() => import('./pages/Proposal'));
 // public pages (no login)
 const ChatWidget = lazy(() => import('./pages/ChatWidget'));
-const SchoolsLanding = lazy(() => import('./marketing/SchoolsLanding'));
-const VrLabArticle = lazy(() => import('./marketing/VrLabArticle'));
 
 const PageLoading = () => <div className="center-screen muted">Loading…</div>;
 
 // where the pages of the old menu went
 const MOVED = {
   inbox: '/conversations',
-  outreach: '/conversations?tab=outreach',
+  outreach: '/conversations',
   calls: '/meetings',
   setup: '/settings',
   agents: '/automation/agents',
@@ -84,11 +82,8 @@ export default function App() {
     <TeamProvider session={session}>
     <Suspense fallback={<PageLoading />}>
     <Routes>
-      {/* public: embedded in plinkmind.world via widget.js */}
+      {/* public: embedded in each client's website via widget.js */}
       <Route path="/chat" element={<ChatWidget />} />
-      {/* public marketing pages (no login) */}
-      <Route path="/schools" element={<SchoolsLanding />} />
-      <Route path="/vr-lab-for-schools" element={<VrLabArticle />} />
 
       {session === undefined ? (
         <Route path="*" element={<PageLoading />} />

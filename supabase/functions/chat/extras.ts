@@ -7,7 +7,9 @@ import { aiChat, parseJsonLoose, type AIConfig } from "./ai.ts";
 const icsDate = (iso: string) => new Date(iso).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
 const icsText = (s: string) => String(s ?? "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/[,;]/g, (m) => `\\${m}`);
 
-export function makeIcs(o: { uid: string; startIso: string; minutes?: number; title: string; description: string; url?: string | null; organizer: string; attendee?: string | null }) {
+export function makeIcs(o: { uid: string; startIso: string; minutes?: number; title: string; description: string; url?: string | null; organizer: string; attendee?: string | null; company?: string | null }) {
+  // the invite is from the client's company (it goes to their customer), never from the product
+  const company = icsText(String(o.company ?? "").trim() || "our team");
   const end = new Date(new Date(o.startIso).getTime() + (o.minutes ?? 30) * 60000).toISOString();
   const lines = [
     "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//PlinkMind//Sales//EN", "METHOD:REQUEST", "CALSCALE:GREGORIAN",
@@ -19,10 +21,10 @@ export function makeIcs(o: { uid: string; startIso: string; minutes?: number; ti
     `SUMMARY:${icsText(o.title)}`,
     `DESCRIPTION:${icsText(o.description + (o.url ? `\nJoin: ${o.url}` : ""))}`,
     ...(o.url ? [`LOCATION:${icsText(o.url)}`, `URL:${o.url}`] : []),
-    `ORGANIZER;CN=PlinkMind:mailto:${o.organizer}`,
+    `ORGANIZER;CN=${company}:mailto:${o.organizer}`,
     ...(o.attendee ? [`ATTENDEE;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:${o.attendee}`] : []),
     "STATUS:CONFIRMED", "SEQUENCE:0",
-    "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY", "DESCRIPTION:Call with PlinkMind", "END:VALARM",
+    "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY", `DESCRIPTION:Call with ${company}`, "END:VALARM",
     "END:VEVENT", "END:VCALENDAR",
   ];
   return lines.join("\r\n");
@@ -34,7 +36,7 @@ export const b64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().
 export function meetingLink(base: string | null | undefined, token: string): string | null {
   const b = String(base ?? "").trim();
   if (!b || !/^https:\/\//.test(b)) return null;
-  return `${b.replace(/\/?$/, "/")}PlinkMind-${token}`;
+  return `${b.replace(/\/?$/, "/")}Call-${token}`;
 }
 
 // ───────────── Lead temperature: hot / warm / cold ─────────────
@@ -181,7 +183,7 @@ export async function addToGoogleCalendar(db: any, call: any, settings: any): Pr
   const ev = await calendarFetch(g.token, g.calId, "", {
     method: "POST",
     body: JSON.stringify({
-      summary: `📞 ${call.name || call.organization || "Call"}${call.organization && call.name ? ` (${call.organization})` : ""} — PlinkMind`,
+      summary: `📞 ${call.name || call.organization || "Call"}${call.organization && call.name ? ` (${call.organization})` : ""}`,
       description: [
         call.topic && `About: ${call.topic}`, call.phone && `Phone: ${call.phone}`, call.email && `Email: ${call.email}`,
         call.meet_url && `Video link: ${call.meet_url}`, `Booked by: ${call.booked_via ?? "chatbot"}`, site && `Open in app: ${site}/calls`,
@@ -211,7 +213,7 @@ export async function testGoogleCalendar(db: any, settings: any) {
   const start = new Date(Date.now() + 3600000).toISOString();
   const ev = await calendarFetch(g.token, g.calId, "", {
     method: "POST",
-    body: JSON.stringify({ summary: "PlinkMind test — can be deleted", start: { dateTime: start, timeZone: "Asia/Kolkata" }, end: { dateTime: new Date(Date.now() + 5400000).toISOString(), timeZone: "Asia/Kolkata" } }),
+    body: JSON.stringify({ summary: "Calendar connection test — can be deleted", start: { dateTime: start, timeZone: "Asia/Kolkata" }, end: { dateTime: new Date(Date.now() + 5400000).toISOString(), timeZone: "Asia/Kolkata" } }),
   });
   await calendarFetch(g.token, g.calId, `/${encodeURIComponent(ev.id)}`, { method: "DELETE" });
   return { ok: true, service_account: g.email };

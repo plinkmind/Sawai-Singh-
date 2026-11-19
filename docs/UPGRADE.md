@@ -1,0 +1,61 @@
+# Updating an installation that already runs
+
+The database is changed by the files in `supabase/migrations/`, in number order. An installation that already runs only needs the files it hasn't run yet; every file from 022 on is safe to run again.
+
+After any update: deploy the functions and push the app.
+
+```bash
+npm run sync:shared
+npx supabase functions deploy chat finder notify autopilot orchestrator --no-verify-jwt
+git add -A && git commit -m "Update" && git push        # Vercel redeploys the app
+```
+
+---
+
+## To version 2.0 (from the November 2026 builds)
+
+If your installation was set up with the old schedule files (006, 011, 014, 024), do all of this once.
+
+**0. Replace the project files.** Version 2.0 deletes files, and copying the new ones over the old folder would leave the deleted ones behind (including the old schedule files with the secret in them). In your project folder, delete everything **except the `.git` folder and your `.env` file**, extract the new version into it, then:
+
+```bash
+npm install
+npm run check
+git add -A
+git status          # the deleted files show as "deleted" — that's expected
+git commit -m "Version 2.0"
+```
+
+**1. New schedule secret.** The old schedule files had the secret written inside them, and they were committed to Git, so treat the old secret as public.
+- Make a new one: `openssl rand -base64 32` (or a password manager, 32+ characters).
+- Supabase → **Edge Functions → Secrets** → `CRON_SECRET` → replace it with the new one.
+
+**2. Database.** SQL Editor, run each of these files that you haven't run yet, in order:
+- `027_health_cleardata.sql` (Health Monitor, Clear data)
+- `028_directories.sql` (business directories, countries, automatic lists)
+- `029_one_at_a_time.sql` (Web Scout and Opportunity Finder never run together)
+- `030_schedule_setup.sql` (the schedule without secrets in files)
+
+**3. The new schedule**, with the new secret from step 1:
+
+```sql
+select plinkmind_schedule('https://YOUR-PROJECT-REF.supabase.co', 'THE-NEW-CRON-SECRET');
+```
+
+This removes the old jobs (which carried the old secret) and starts the new ones. Check after a few minutes:
+
+```sql
+select * from plinkmind_schedule_status();   -- last_answer 200 = working
+```
+
+**4. Clear runs left over from before**, then deploy the functions and push the app (top of this page):
+
+```sql
+select recover_agent_tasks(7);
+```
+
+**5. Optional, paid Supabase plan:** add the secret `FUNCTION_WALL_SECONDS` = `400`.
+
+**6. In Git:** the old files `006_schedule.sql`, `011_autopilot_schedule.sql`, `014_advanced_schedule.sql` and `024_orchestrator_schedule.sql` are deleted in this version. The old secret is still in your Git history; that's why step 1 replaces it.
+
+What changed in this version: [CHANGELOG.md](../CHANGELOG.md).

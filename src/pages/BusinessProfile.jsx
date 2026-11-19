@@ -256,7 +256,7 @@ export default function BusinessProfile() {
                 {active.map((o) => (
                   <tr key={o.id}>
                     <td><input value={val(o, 'name')} onChange={(e) => set(o, 'name', e.target.value)} aria-label="Offering name" /></td>
-                    <td><input value={val(o, 'target_customers')} placeholder={customersOf(o).join(', ')} onChange={(e) => set(o, 'target_customers', e.target.value)} aria-label="Who buys it" /></td>
+                    <td><input value={val(o, 'target_customers')} placeholder={customersOf(o).join(', ') || 'e.g. hospitals, IT companies, retailers'} onChange={(e) => set(o, 'target_customers', e.target.value)} aria-label="Who buys it" /></td>
                     <td><input value={val(o, 'keywords')} placeholder={String(o.name ?? '').toLowerCase()} onChange={(e) => set(o, 'keywords', e.target.value)} aria-label="Words buyers use" /></td>
                     <td className="row" style={{ flexWrap: 'nowrap' }}>
                       {draft[o.id] && <button className="btn sm primary" onClick={() => saveRow(o)} disabled={busy === `row-${o.id}`}>Save</button>}
@@ -269,7 +269,7 @@ export default function BusinessProfile() {
           </div>
         )}
         <form className="add-row" onSubmit={addRow}>
-          <input value={adding.name} placeholder="Add an offering, e.g. VR labs, virtual tours, immersive training" onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
+          <input value={adding.name} placeholder="Add an offering, e.g. solar installation, CCTV systems, payroll software" onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
           <input value={adding.target_customers} placeholder="Who buys it (optional), e.g. schools, hospitals" onChange={(e) => setAdding({ ...adding, target_customers: e.target.value })} />
           <button className="btn" disabled={!adding.name.trim() || !!busy}><Plus size={15} /> Add</button>
         </form>
@@ -346,7 +346,7 @@ export default function BusinessProfile() {
         )}
         {stale && (
           <div className="owarn small"><AlertTriangle size={14} /> The agents are switched on, but no search has run for {lastAge === Infinity ? 'a while' : timeAgo(last.at).replace(' ago', '')}.
-            The 2-minute schedule is probably not reaching the orchestrator: run <code>024_orchestrator_schedule.sql</code> with your project ref and <code>CRON_SECRET</code> (see UPDATE-BATCH6.md).</div>
+            The 2-minute schedule is probably not reaching the orchestrator. Run <code>select plinkmind_schedule(...)</code> once in the Supabase SQL editor (Setup guide, step 5), then check it with <code>select * from plinkmind_schedule_status();</code>.</div>
         )}
         {problems.map((a) => <div key={a.kind} className="error small"><AlertTriangle size={13} className="inline-icon" /> {a.last_error}</div>)}
         {waiting.map((a) => <div key={a.kind} className="owarn small">{a.waiting_for}</div>)}

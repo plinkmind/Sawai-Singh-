@@ -1,7 +1,7 @@
 import { CHAT_URL, SUPABASE_KEY } from './supabase';
 
 // One visitor id per browser, shared by the chat widget and the marketing pages,
-// so a toolkit download and a later chat land on the same lead.
+// so a form on the website and a later chat land on the same lead.
 export function getVisitorId() {
   const make = () => `v-${crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now()}`;
   try {

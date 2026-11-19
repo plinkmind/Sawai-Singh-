@@ -1,7 +1,7 @@
 // PlinkMind Sales — email sending (Brevo) and call reminders
 //
 // Deploy:  supabase functions deploy notify --no-verify-jwt   (files: index.ts, briefing.ts, health.ts, security.ts, tenant.ts, tasks.ts)
-// Secrets: BREVO_API_KEY, CRON_SECRET, SITE_URL (your Vercel address, used in alert links)
+// Secrets: BREVO_API_KEY (or each client's own key, email.ts), CRON_SECRET, SITE_URL (your Vercel address, used in alert links)
 //
 // Actions (POST JSON):
 //   { action: "send_opportunity_email", opportunity_id, to, subject, body }  → logged-in user
@@ -16,6 +16,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, withCors } from "./security.ts";
 import { requireOrgId, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
+import { emailKey } from "./email.ts";
 import { runAgentTask, type TaskHandler } from "./tasks.ts";
 import { agentBoard, chatFunnel, type ChatRow, type Finding, healthCheck, healthScore, type Snapshot, type TaskRow } from "./health.ts";
 import { briefDue, briefText, type DayStats, istClock, managerItems, oneLine, type PipelineData, scoreAdvice, sourceVerdicts, waNumber } from "./briefing.ts";
@@ -33,7 +34,7 @@ const json = (b: unknown, status = 200) =>
 // "db" keeps every query inside the organisation of the current request (see tenant.ts)
 const plain = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const db = tenantClient(plain);
-const BREVO_API_KEY = Deno.env.get("BREVO_API_KEY") ?? "";
+// the Brevo key for this organisation: its own, or the server's (email.ts)
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const SITE_URL = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -51,12 +52,12 @@ const alertList = (s: Record<string, unknown>) =>
 
 // Sends one email through Brevo's transactional API
 async function brevo(to: string[], subject: string, text: string, s: Record<string, unknown>, attachment?: { name: string; content: string }[]) {
-  if (!BREVO_API_KEY) throw new Error("Email is not set up: add the BREVO_API_KEY secret in Supabase.");
+  if (!(await emailKey(db))) throw new Error("Email is not set up: add a Brevo API key (Settings → Bot knowledge → Email) or the BREVO_API_KEY secret in Supabase.");
   const senderEmail = String(s.sender_email ?? "");
   if (!EMAIL_RE.test(senderEmail)) throw new Error("Set a sender email (verified in Brevo) in Bot knowledge → Email & alerts.");
   const res = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
-    headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+    headers: { "api-key": (await emailKey(db)), "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
       sender: { name: String(s.sender_name || "Sales team"), email: senderEmail },
       to: to.map((email) => ({ email })),
@@ -185,7 +186,7 @@ async function reminders() {
     const { data: claimed } = await db.from("calls").update({ reminder_sent: true }).eq("id", c.id).eq("reminder_sent", false).select("id");
     if (!claimed?.length) continue;
     await db.from("alerts").insert({ kind: "call_soon", title, body: details, link: "/calls" });
-    if (to.length && BREVO_API_KEY) {
+    if (to.length && (await emailKey(db))) {
       try {
         const id = await brevo(to, `⏰ ${title}`, `${title}\n\n${details}`, s);
         await db.from("email_log").insert({ to_email: to.join(","), subject: title, kind: "alert", provider_id: id });
@@ -248,7 +249,7 @@ async function daily() {
   }
   out.closing = closing?.length ?? 0;
 
-  if (sections.length && to.length && BREVO_API_KEY) {
+  if (sections.length && to.length && (await emailKey(db))) {
     try {
       await brevo(to, `PlinkMind daily: ${[out.next_steps && `${out.next_steps} next steps`, out.stale && `${out.stale} leads waiting`, out.closing && `${out.closing} closing soon`].filter(Boolean).join(", ")}`,
         `Good morning! Here is today's sales to-do list.\n\n${sections.join("\n\n")}${SITE_URL ? `\n\nOpen the app: ${SITE_URL}` : ""}`, s);
@@ -466,7 +467,7 @@ async function dailyBrief(force = false) {
   const whatsapp = await sendBriefOnWhatsApp(s, text, now).catch((e) => `WhatsApp could not be reached: ${String(e?.message ?? e).slice(0, 150)}`);
   let emailed = false;
   const to = alertList(s);
-  if (s.brief_email !== false && to.length && BREVO_API_KEY) {
+  if (s.brief_email !== false && to.length && (await emailKey(db))) {
     try { await brevo(to, `Daily summary — ${dayLabel}`, `${text.replace(/\*/g, "")}${SITE_URL ? `\n\nOpen the app: ${SITE_URL}` : ""}`, s); emailed = true; } catch (e) { console.error("brief email", e); }
   }
   await db.from("agent_reports").insert({ agent: "assistant", title: `Daily summary — ${dayLabel}`, body: text, data: { stats, whatsapp, emailed, forced: force } });
@@ -508,7 +509,7 @@ async function healthSnapshot(now: number): Promise<Snapshot> {
   const extra = await healthExtras(now, Number(s.autopilot_min_score ?? 50));
   return {
     ...extra,
-    now, orgState: org.data?.agents_state ?? "stopped", setupDone: !!s.setup_done, settings: s, brevoReady: !!BREVO_API_KEY,
+    now, orgState: org.data?.agents_state ?? "stopped", setupDone: !!s.setup_done, settings: s, brevoReady: !!(await emailKey(db)),
     offerings: offerings.count ?? 0, agents: agents.data ?? [], stuckTasks: stuck.count ?? 0, lastFinished: finished.data?.finished_at ?? null,
     website: website.data ?? null, sources: sources.data ?? [],
     humanChats: (humans.data ?? []).map((c) => ({ ...c, agent_replies: replies.get(c.id) ?? 0 })),

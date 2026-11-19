@@ -8,7 +8,7 @@ import { marketOf, marketLabel, intentQueries, intentOf, bingMarket, googleCount
 import { wantedSources } from '../supabase/functions/finder/auto.ts';
 import { scoreItem, hasBuyingIntent, nameTerms } from '../supabase/functions/finder/match.ts';
 import { contactFromText, isThirdParty, publicUrl, enrichOne } from '../supabase/functions/finder/enrich.ts';
-import { freshDb } from './db/harness.mjs';
+import { freshDb, migrate } from './db/harness.mjs';
 
 test('marketOf: nothing set → the whole country; cities → local; worldwide has no country', () => {
   assert.deepEqual(marketOf({}), { scope: 'country', country: 'India', cities: [] });
@@ -96,15 +96,17 @@ test('enrichOne: gives up after two tries, and never invents a contact', async (
   assert.equal(made.org_name, 'Acme');
 });
 
-test('024 schedule file refuses to run with placeholders (and holds no real secret)', async () => {
-  const sql = readFileSync(new URL('../supabase/migrations/024_orchestrator_schedule.sql', import.meta.url), 'utf8');
-  for (const f of ['006_schedule.sql', '011_autopilot_schedule.sql', '014_advanced_schedule.sql', '024_orchestrator_schedule.sql']) {
-    const text = readFileSync(new URL(`../supabase/migrations/${f}`, import.meta.url), 'utf8');
+test('no database file holds a project address or a secret; the schedule is set up with one checked command', async () => {
+  const { readdirSync } = await import('node:fs');
+  const dir = new URL('../supabase/migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql'))) {
+    const text = readFileSync(new URL(f, dir), 'utf8');
     assert.doesNotMatch(text, /https:\/\/[a-z0-9]{20}\.supabase\.co/, `${f} contains a real project address`);
-    assert.doesNotMatch(text, /x-cron-secret": "(?!YOUR-CRON-SECRET)/, `${f} contains a real secret`);
+    assert.doesNotMatch(text, /x-cron-secret['"]?\s*[:,]\s*['"](?!YOUR-)[A-Za-z0-9_-]{20,}/, `${f} contains a real secret`);
   }
   const db = await freshDb();
-  const guard = sql.replace(/^create extension.*$/gm, '');
-  await assert.rejects(db.exec(guard), /Replace YOUR-PROJECT-REF/);
-  await assert.rejects(db.exec(guard.replace("'YOUR-PROJECT-REF'", "'abcdefghijklmnopqrst'").replace("'YOUR-CRON-SECRET'", "'sb_publishable_abcdefghijklmnopqrstuvwxyz'")), /not the CRON_SECRET/);
+  await migrate(db);
+  await assert.rejects(db.query(`select plinkmind_schedule('rtvlog', 'x')`), /project address/);
+  await assert.rejects(db.query(`select plinkmind_schedule('https://abcdefghijklmnopqrst.supabase.co', 'sb_publishable_abcdefghijklmnopqrstuvwxyz')`), /not the CRON_SECRET/);
+  await assert.rejects(db.query(`select plinkmind_schedule('https://abcdefghijklmnopqrst.supabase.co', 'short')`), /32\+ characters/);
 });

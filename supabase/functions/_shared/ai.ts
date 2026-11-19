@@ -33,7 +33,7 @@ export function chatEndpoint(base: string): string {
   if (!/^https?:$/.test(u.protocol)) throw new Error("The AI address must start with https://");
   if (PRIVATE.test(u.hostname)) {
     throw new Error(
-      "Supabase can't reach your computer's own address (localhost). Share Ollama with a tunnel (see SETUP-AUTOPILOT.md) and paste the https address here.",
+      "Supabase can't reach your computer's own address (localhost). Share Ollama with a tunnel (docs/AUTOPILOT.md) and paste the https address here.",
     );
   }
   let path = u.pathname.replace(/\/+$/, "");

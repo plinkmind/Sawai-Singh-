@@ -333,7 +333,7 @@ export default function FindClients() {
           </label>
         </div>
         <p className="small muted" style={{ marginBottom: 0 }}>
-          Setup steps: <b>SETUP-CLIENT-FINDER.md</b>. Google Maps is only used to find organisations; per Google&apos;s terms the app keeps only the place ID,
+          Setup steps: <b>docs/FINDING-BUYERS.md</b>. Google Maps is only used to find organisations; per Google&apos;s terms the app keeps only the place ID,
           and everything else comes from the organisation&apos;s own website. <a className="link" href="https://developers.google.com/maps/billing-and-pricing/pricing" target="_blank" rel="noreferrer">Google pricing <ExternalLink size={11} className="inline-icon" /></a>
         </p>
       </details>)}

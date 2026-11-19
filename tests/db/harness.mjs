@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'supabase', 'migrations');
-const SCHEDULE_FILES = /^(006|011|014|024)_/;
+const SCHEDULE_FILES = /^$/; // (the schedule is set up by a function now, see 030_schedule_setup.sql)
 
 const SUPABASE_STUB = `
   create extension if not exists pgcrypto;

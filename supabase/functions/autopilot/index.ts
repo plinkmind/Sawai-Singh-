@@ -8,7 +8,7 @@
 //   → interested = Leads (+ alert with contact details), no = Waste (+ never emailed again)
 //
 // Deploy: supabase functions deploy autopilot --no-verify-jwt   (files: index.ts, brain.ts, ai.ts, extras.ts)
-// Secrets: BREVO_API_KEY, CRON_SECRET, SITE_URL (same as the other functions)
+// Secrets: BREVO_API_KEY (or each client's own key, email.ts), CRON_SECRET, SITE_URL (same as the other functions)
 //
 // Actions (POST JSON):
 //   { action: "run" }                                    → cron or logged-in user
@@ -21,6 +21,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, validWebhookKey, webhookKey, withCors } from "./security.ts";
 import { runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
+import { emailKey } from "./email.ts";
 import { runAgentTask, stopRequested, type TaskHandler } from "./tasks.ts";
 import { deadline } from "./deadline.ts";
 import { aiChat, loadAIConfig, parseJsonLoose, type AIConfig } from "./ai.ts";
@@ -45,7 +46,7 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 // "db" keeps every query inside the organisation of the current request (see tenant.ts)
 const plain = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const db = tenantClient(plain);
-const BREVO_API_KEY = Deno.env.get("BREVO_API_KEY") ?? "";
+// the Brevo key for this organisation: its own, or the server's (email.ts)
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const SITE_URL = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -119,8 +120,8 @@ const replyAddress = (s: any, token: string) =>
 
 const bookingLink = (token: string) => `${SITE_URL}/chat?page=opp-${token}&start=${encodeURIComponent("Book a call")}`;
 
-function configProblem(s: any): string | null {
-  if (!BREVO_API_KEY) return "Email is not set up: add the BREVO_API_KEY secret in Supabase.";
+async function configProblem(s: any): Promise<string | null> {
+  if (!(await emailKey(db))) return "Email is not set up: add a Brevo API key (Settings → Bot knowledge → Email) or the BREVO_API_KEY secret in Supabase.";
   if (!EMAIL_RE.test(String(s.sender_email ?? ""))) return "Set a sender email (verified in Brevo) in Bot knowledge.";
   if (!SITE_URL) return "Add the SITE_URL secret in Supabase (your Vercel address), so emails can link to the chatbot.";
   return null;
@@ -142,10 +143,11 @@ async function brevoSend(s: any, o: { to: string; subject: string; text: string;
     ...(o.attachments?.length ? { attachment: o.attachments } : {}),
   };
   if (o.inReplyTo) payload.headers = { "In-Reply-To": o.inReplyTo, References: o.inReplyTo };
+  const key = await emailKey(db);
   const post = (p: any) =>
     fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
-      headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+      headers: { "api-key": key, "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(p),
     });
   let res = await post(payload);
@@ -160,11 +162,11 @@ async function brevoSend(s: any, o: { to: string; subject: string; text: string;
 
 async function emailTeam(s: any, subject: string, text: string, attachments?: Attachment[]) {
   const to = String(s.alert_emails ?? "").split(/[,;\s]+/).map((e) => e.trim()).filter((e) => EMAIL_RE.test(e));
-  if (!BREVO_API_KEY || !to.length || !EMAIL_RE.test(String(s.sender_email ?? ""))) return;
+  if (!(await emailKey(db)) || !to.length || !EMAIL_RE.test(String(s.sender_email ?? ""))) return;
   try {
     const res = await fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
-      headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+      headers: { "api-key": (await emailKey(db)), "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({
         sender: { name: s.sender_name || "Sales team", email: s.sender_email },
         to: to.map((email) => ({ email })),
@@ -339,7 +341,7 @@ async function followUps(s: any, k: any, budget: { left: number }, out: any) {
 async function run() {
   const s = await getSettings();
   if (!s.autopilot_on) return { off: true, message: "Autopilot is switched off (Bot knowledge → Autopilot)." };
-  const problem = configProblem(s);
+  const problem = await configProblem(s);
   if (problem) return { error: problem };
 
   const k = await loadKnowledge();
@@ -522,7 +524,7 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
         uid: `${conv.id}-${slot.iso}`, startIso: slot.iso, minutes: 30,
         title: `${s.company_name || "our company"} × ${lead.organization || lead.name || "call"}`,
         description: `Call about: ${topic ?? "your requirement"}${lead.phone ? `\nPhone: ${lead.phone}` : ""}`,
-        url: meet, organizer: String(s.sender_email), attendee: who,
+        url: meet, organizer: String(s.sender_email), attendee: who, company: s.company_name,
       });
       const invite = [{ name: "invite.ics", content: b64(ics) }];
       const sig = d.reply.lastIndexOf("\nRegards");
@@ -630,7 +632,7 @@ async function teamSend(body: any, user: string) {
   const { data: conv } = await db.from("conversations").select("*").eq("id", body.conversation_id).maybeSingle();
   if (!conv || conv.channel !== "email") return { error: "This is not an email conversation." };
   const s = await getSettings();
-  const problem = configProblem(s);
+  const problem = await configProblem(s);
   if (problem) return { error: problem };
   const { data: blocked } = await db.from("do_not_contact").select("email").eq("email", conv.contact_email).maybeSingle();
   if (blocked) return { error: `${conv.contact_email} asked not to be contacted.` };
@@ -668,12 +670,12 @@ async function connectReplies() {
   const s = await getSettings();
   const domain = String(s.reply_domain ?? "").trim().toLowerCase();
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) return { error: "Enter a reply domain first, e.g. reply.plinkmind.world, and Save settings." };
-  if (!BREVO_API_KEY) return { error: "Add the BREVO_API_KEY secret in Supabase first." };
+  if (!(await emailKey(db))) return { error: "Add a Brevo API key first (Settings → Bot knowledge → Email)." };
   if (!CRON_SECRET) return { error: "Add the CRON_SECRET secret in Supabase first." };
   const url = `${SUPABASE_URL}/functions/v1/autopilot?action=inbound&key=${await webhookKey(CRON_SECRET, "inbound")}`;
   const res = await fetch("https://api.brevo.com/v3/webhooks", {
     method: "POST",
-    headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+    headers: { "api-key": (await emailKey(db)), "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({ type: "inbound", events: ["inboundEmailProcessed"], url, domain, description: "PlinkMind Sales autopilot replies" }),
   });
   const data = await res.json().catch(() => ({}));
@@ -761,12 +763,12 @@ async function brevoEvent(body: any) {
 }
 
 async function connectTracking() {
-  if (!BREVO_API_KEY) return { error: "Add the BREVO_API_KEY secret in Supabase first." };
+  if (!(await emailKey(db))) return { error: "Add a Brevo API key first (Settings → Bot knowledge → Email)." };
   if (!CRON_SECRET) return { error: "Add the CRON_SECRET secret in Supabase first." };
   const url = `${SUPABASE_URL}/functions/v1/autopilot?action=brevo_event&key=${await webhookKey(CRON_SECRET, "brevo_event")}`;
   const res = await fetch("https://api.brevo.com/v3/webhooks", {
     method: "POST",
-    headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+    headers: { "api-key": (await emailKey(db)), "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({ type: "transactional", events: ["opened", "click", "hardBounce", "invalid"], url, description: "PlinkMind Sales email tracking" }),
   });
   const data = await res.json().catch(() => ({}));
@@ -875,7 +877,7 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
         if (!conv || conv.channel !== "email") return json({ error: "This is not an email conversation." }, 400);
         const text = String(body.text ?? "").trim();
         if (!text) return json({ error: "Paste their reply first." }, 400);
-        const problem = configProblem(await getSettings());
+        const problem = await configProblem(await getSettings());
         if (problem) return json({ error: problem }, 400);
         return json(await handleReply(conv, { text, subject: conv.email_subject ?? "", from: null }));
       }
@@ -892,7 +894,7 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
       }
       // tokens for Channels / Google Calendar, stored server-side only
       case "save_secret": {
-        const ALLOWED = ["meta_app_secret", "meta_page_token", "wa_token", "google_sa", "google_places_key", "hunter_key", "serper_key", "apollo_key"];
+        const ALLOWED = ["meta_app_secret", "meta_page_token", "wa_token", "google_sa", "google_places_key", "hunter_key", "serper_key", "apollo_key", "brevo_key"];
         const name = String(body.name ?? "");
         if (!ALLOWED.includes(name)) return json({ error: "unknown secret" }, 400);
         const value = String(body.value ?? "").trim();

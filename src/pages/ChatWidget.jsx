@@ -3,7 +3,7 @@ import { Send, X } from 'lucide-react';
 import { getVisitorId, callChat as call } from '../lib/chatApi';
 import Logo from '../components/Logo';
 
-// Public chat page. Opened inside an iframe by public/widget.js on plinkmind.world,
+// Public chat page. Opened inside an iframe by public/widget.js on the client's website,
 // or directly at /chat for testing.
 // ?start=<text> sends that message right after the chat opens (used by "Book a demo" buttons).
 

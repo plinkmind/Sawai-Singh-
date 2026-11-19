@@ -195,3 +195,16 @@ test('026: manager and assistant tasks queue for their agents; reports are priva
   await asUser(db, acme, async (q) => { assert.equal((await q.query(`select count(*)::int n from agent_reports`)).rows[0].n, 0); });
   await assert.rejects(db.query(`update bot_settings set brief_time = '25:00' where org_id = $1`, [org1]), /brief_time/);
 });
+
+test('a new installation: supabase/install.sql builds the whole database in one run', async () => {
+  const { readFileSync } = await import('node:fs');
+  const fresh = await freshDb();
+  await fresh.exec(readFileSync(new URL('../../supabase/install.sql', import.meta.url), 'utf8'));
+  const n = async (sql) => (await fresh.query(sql)).rows[0].n;
+  assert.ok(await n(`select count(*)::int n from pg_proc where proname in ('claim_agent_tasks', 'plinkmind_schedule', 'clear_org_data', 'agent_group')`) === 4);
+  // the first sign-up gets an organisation, nine agents and settings in its own name
+  const u = await addUser(fresh, 'owner@client.test', { company: 'SunGrid Solar' });
+  const org = (await fresh.query('select org_id from team_members where user_id = $1', [u])).rows[0].org_id;
+  assert.equal(await n(`select count(*)::int n from agents where org_id = '${org}'`), 9);
+  assert.equal((await fresh.query(`select company_name from bot_settings where org_id = $1`, [org])).rows[0].company_name, 'SunGrid Solar');
+});

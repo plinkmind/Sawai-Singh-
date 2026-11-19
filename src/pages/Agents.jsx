@@ -76,7 +76,7 @@ export default function Agents() {
     return (
       <div className="page"><div className="card narrow">
         <h2>One step left</h2>
-        <p className="muted">The AI Agents page needs the database update. Run <code>022_organizations.sql</code> and <code>023_agents.sql</code> (see UPDATE-BATCH5.md).</p>
+        <p className="muted">The AI Agents page needs the database update. Run <code>022_organizations.sql</code> and <code>023_agents.sql</code> (docs/UPGRADE.md).</p>
       </div></div>
     );
   }
@@ -144,7 +144,7 @@ export default function Agents() {
             </div>
           </div>
         )}
-        {profile && <p className="small muted" style={{ marginTop: 12 }}>The agents search with your <Link className="link" to="/settings/offerings">Offerings</Link> and <Link className="link" to="/automation/lists">Find clients</Link> searches. If the website was your first setup, both were filled in from this profile: check them.</p>}
+        {profile && <p className="small muted" style={{ marginTop: 12 }}>The agents search with your <Link className="link" to="/settings/offerings">Offerings</Link> and <Link className="link" to="/automation/lists">organisation lists</Link>. If the website was your first setup, both were filled in from this profile: check them.</p>}
       </div>
 
       <div className="stats">
