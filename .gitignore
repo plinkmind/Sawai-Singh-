@@ -1,6 +1,5 @@
-node_modules
-dist
+node_modules/
 .env
-.env.local
-# Supabase CLI cache (holds the linked project)
-supabase/.temp
+.env.*
+dist/
+build/

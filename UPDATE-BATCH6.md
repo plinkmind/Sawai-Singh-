@@ -275,7 +275,8 @@ No SQL this time. The red "Error" on Web Scout and Opportunity Finder clears by 
    ```
    node scripts/sync-shared.mjs
    npx supabase functions deploy finder orchestrator autopilot notify chat
-   git add -A && git commit -m "Agents one at a time, lighter PDFs" && git push
+   git add -A
+    && git commit -m "Agents one at a time, lighter PDFs" && git push
    ```
 3. Clear the runs that are stuck right now (SQL Editor):
    ```sql
