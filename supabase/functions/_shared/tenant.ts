@@ -26,6 +26,7 @@ export const TENANT_TABLES = new Set([
   "seen_items", "source_secrets", "app_secrets", "prospect_searches",
   "agents", "agent_tasks", "agent_runs", "agent_activity", "agent_reports",
   "websites", "website_pages", "business_profiles", "ideal_customer_profiles",
+  "owner_questions", "lead_events",
 ]);
 // tables shared by all organisations (queried as they are)
 export const GLOBAL_TABLES = new Set(["organizations", "team_members", "org_invites", "rate_hits"]);

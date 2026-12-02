@@ -12,6 +12,25 @@ git add -A && git commit -m "Update" && git push        # Vercel redeploys the a
 
 ---
 
+## To version 2.1: the bot talks to clients through Gmail (December 2026)
+
+1. **Files.** Copy the new files over your project. Make sure these four old files are **gone** from
+   `supabase/migrations/` (they were removed in 2.0 and break a new install): `006_schedule.sql`,
+   `011_autopilot_schedule.sql`, `014_advanced_schedule.sql`, `024_orchestrator_schedule.sql`.
+2. **Database.** SQL Editor → run `031_gmail_bot.sql`. It adds the Gmail settings, the bot's questions
+   to you, the lead timeline, safer defaults (3 follow-ups, 20 emails a day) and the job that reads
+   Gmail replies every 3 minutes. Check: `select jobname, schedule from cron.job;` shows `plinkmind-replies`.
+   (If it doesn't, run your `select plinkmind_schedule('https://…supabase.co', '<CRON_SECRET>');` again.)
+3. **Functions and app** (shared code changed, so deploy all five):
+   ```bash
+   npm run sync:shared
+   npx supabase functions deploy chat finder notify autopilot orchestrator --no-verify-jwt
+   git add -A && git commit -m "Bot talks to clients through Gmail" && git push
+   ```
+4. **Connect Gmail**: follow [GMAIL.md](GMAIL.md).
+
+---
+
 ## To version 2.0 (from the November 2026 builds)
 
 If your installation was set up with the old schedule files (006, 011, 014, 024), do all of this once.

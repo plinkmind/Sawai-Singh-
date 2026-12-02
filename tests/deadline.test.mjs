@@ -22,7 +22,7 @@ test('the long loops all check the clock before starting more work', async () =>
   assert.equal((finder.match(/if \(!dl\.enough\((15000|30000)\)\) \{ partial = true; break; \}/g) ?? []).length, 4); // apollo, osm, directory, maps
   assert.doesNotMatch(finder, /Date\.now\(\) - started/);
   const auto = read('autopilot/index.ts');
-  assert.equal((auto.match(/const dl = deadline\(\)/g) ?? []).length, 3);   // new emails, follow-ups, lead scoring
+  assert.equal((auto.match(/const dl = deadline\(\)/g) ?? []).length, 4);   // new emails, follow-ups, lead scoring, Gmail replies
   assert.match(read('orchestrator/index.ts'), /deadlineMs: Math\.min\(70000, dl\.left\(\) - 45000\)/);
   assert.match(read('_shared/tasks.ts'), /addEventListener\("beforeunload"/);
 });

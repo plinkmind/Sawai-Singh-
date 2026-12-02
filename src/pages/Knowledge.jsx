@@ -14,6 +14,7 @@ import { supabase } from '../lib/supabase';
 import CrudPage, { Field } from '../components/CrudPage';
 import AutopilotSettings from '../components/AutopilotSettings';
 import ChannelsSettings, { SecretField } from '../components/ChannelsSettings';
+import GmailSettings from '../components/GmailSettings';
 
 const TABS = [
   { key: 'company', label: 'Company', icon: Building, text: 'Who you are. The bot uses this in every chat and email.' },
@@ -42,8 +43,11 @@ const CHATBOT_FIELDS = [
 ];
 
 const EMAIL_FIELDS = [
+  { key: 'signer_name', label: 'Person who signs the emails', placeholder: 'Sawai Singh', help: 'Clients reply to a person. Shown as the sender name and in the signature.' },
+  { key: 'signer_title', label: 'Their title', placeholder: 'Business Development, PlinkMind' },
+  { key: 'logo_url', label: 'Logo for emails (image address)', type: 'url', placeholder: 'https://plinkmind.world/logo.png', help: 'A PNG about 200×50 px. Leave empty for no logo.' },
   { key: 'sender_name', label: 'Send emails as (name)', placeholder: 'Your company' },
-  { key: 'sender_email', label: 'Sender email (verified in Brevo)', type: 'email', placeholder: 'sales@yourcompany.com' },
+  { key: 'sender_email', label: 'Sender email for Brevo (not needed with Gmail)', type: 'email', placeholder: 'sales@yourcompany.com' },
   { key: 'alert_emails', label: 'Team emails for alerts', placeholder: 'you@yourcompany.com, sales@yourcompany.com', help: 'Comma separated. They get an email when a call is booked and 30 minutes before it.' },
   { key: 'call_hours', label: 'Call times the bot offers (India time)', placeholder: '11:00,15:00,17:00', help: 'Mon–Sat. The bot offers the next 3 free times, at least 2 hours ahead.' },
   { key: 'daily_email_limit', label: 'Max emails you send by hand per day', type: 'number', help: 'Brevo free allows 300/day. Lower protects your email reputation.' },
@@ -156,6 +160,7 @@ export default function Knowledge() {
 
       {tab === 'email' && (
         <>
+          <GmailSettings />
           <BrevoKey />
           <SettingsForm fields={EMAIL_FIELDS} extra={<TestAlertButton />} />
         </>

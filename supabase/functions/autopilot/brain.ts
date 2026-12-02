@@ -2,6 +2,11 @@
 // Pure logic (no database). index.ts does the sending and saving.
 // Works without AI (simple rules); with an AI model set up, replies are written by the AI
 // but the safety rules here always have the last word.
+//
+// The bot holds the whole conversation. When it doesn't know something (a price for this
+// case, custom specs, a discount, legal terms) it does NOT guess: intent "ask_owner" sends a
+// short holding reply, and index.ts asks the owner privately. The owner's answers come back as
+// ctx.ownerFacts, which the bot may then use.
 // deno-lint-ignore-file no-explicit-any
 
 import type { ChatMsg } from "./ai.ts";
@@ -9,21 +14,23 @@ import type { ChatMsg } from "./ai.ts";
 export type Slot = { label: string; iso: string };
 
 export type Intent =
-  | "book" // picked one of the offered call times
+  | "book" // picked one of the offered call times (or a free time they proposed)
   | "interested" // wants to talk / wants details
-  | "question" // asked something
+  | "question" // asked something the bot can answer from known facts
+  | "ask_owner" // the bot needs the owner's answer first
+  | "later" // not now, maybe later → check back on a date
   | "not_interested"
   | "unsubscribe"
   | "auto_reply" // out-of-office etc. → ignore
   | "bounce" // address doesn't exist
-  | "human" // team must answer
   | "other";
 
 export type Decision = {
   intent: Intent;
-  reply: string; // what to email back ("" = send nothing)
+  reply: string; // body of the email back, without signature ("" = send nothing)
   slotIndex: number | null; // 0-2 when intent = book
-  requestedTime: string | null; // a time they wrote themselves
+  requestedTime: string | null; // a time / date they wrote themselves, as text
+  requestedIso: string | null; // the same as an exact time (UTC ISO), when the AI could read it
   name: string | null;
   phone: string | null;
   organization: string | null;
@@ -41,7 +48,10 @@ export type Ctx = {
   history: { role: string; content: string }[]; // oldest first, without the new reply
   phoneKnown: boolean;
   bookingLink: string;
+  ownerFacts: string[]; // answers the owner gave the bot in this conversation
 };
+
+export type Mail = { subject: string; paragraphs: string[]; cta: { label: string; url: string } | null };
 
 // ───────────── small helpers ─────────────
 const norm = (s: string) => ` ${String(s ?? "").toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9'@.+ ]+/g, " ").replace(/\s+/g, " ").trim()} `;
@@ -59,6 +69,7 @@ export function newPartOfReply(text: string): string {
   for (const l of lines) {
     if (/^\s*>/.test(l)) continue;
     if (/^\s*On .{5,200}wrote:\s*$/i.test(l)) break;
+    if (/^\s*On .{5,200}$/i.test(l) && out.length && /wrote:\s*$/i.test(lines[lines.indexOf(l) + 1] ?? "")) break; // Gmail splits "On … <x@y>\nwrote:"
     if (/^\s*-{2,}\s*Original Message\s*-{2,}/i.test(l)) break;
     if (/^\s*From:\s.+/i.test(l) && out.length) break;
     if (/^_{5,}\s*$/.test(l) && out.length) break;
@@ -83,119 +94,105 @@ const host = (u: string) => {
 
 export const slotList = (slots: Slot[]) => slots.map((s, i) => `${i + 1}. ${s.label}`).join("\n");
 
+/** Kept for other callers: the old one-line signature. Emails now get theirs from emailTemplate.ts. */
 export function signature(settings: any): string {
-  const name = String(settings?.bot_signature || "Sales Assistant").trim();
-  const line = [settings?.website || "https://plinkmind.world", settings?.contact_phone].filter(Boolean).join(" · ");
-  return `Regards,\n${name}\n${settings?.company_name || "our company"} · ${line}`;
+  const name = String(settings?.signer_name || settings?.bot_signature || "Sales Assistant").trim();
+  const line = [settings?.website, settings?.contact_phone].filter(Boolean).join(" · ");
+  return `Regards,\n${name}\n${settings?.company_name || "our company"}${line ? ` · ${line}` : ""}`;
 }
-
-const OPT_OUT = "If this isn't relevant to you, just reply \"no\" and we won't email you again.";
 
 // ───────────── Emails the bot starts with ─────────────
 const isProspect = (ctx: Ctx) => ctx.opp.kind === "prospect";
 const orgName = (ctx: Ctx) => String(ctx.opp.org || ctx.opp.title || "your organisation").split(" — ")[0].trim();
+const company = (ctx: Ctx) => String(ctx.settings?.company_name || "our company").trim();
+const offerName = (ctx: Ctx) => ctx.offering?.name ?? "our solutions";
 
-export function firstEmail(ctx: Ctx, aiOpening?: string | null): { subject: string; text: string } {
-  if (isProspect(ctx)) return prospectEmail(ctx, aiOpening);
-  const title = short(ctx.opp.title ?? "", 90);
-  const company = ctx.settings?.company_name || "our company";
-  const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
-  const pitch = !desc
-    ? `${company} builds immersive AR, VR and XR solutions for education, real estate, healthcare, drones and brand experiences.`
-    : desc.toLowerCase().startsWith(company.toLowerCase())
-    ? `${desc}${ctx.offering?.name ? ` (${ctx.offering.name})` : ""}`.replace(/\.\s*\((.*)\)$/, " ($1).")
-    : `${company} offers ${ctx.offering?.name ?? "this"}: ${desc}`;
-  const where = host(ctx.opp.url);
-  const opening = aiOpening?.trim()
-    ? aiOpening.trim()
-    : `We came across your requirement "${title}"${where ? ` on ${where}` : ""} and wanted to reach out.`;
-  const text = [
-    "Hello,",
-    "",
-    opening,
-    "",
-    pitch,
-    "",
-    "Could we have a short 15-minute call to understand what you need? Just reply with a convenient time, " +
-      `or pick one here: ${ctx.bookingLink}`,
-    "",
-    signature(ctx.settings),
-    "",
-    OPT_OUT,
-  ].join("\n");
-  return { subject: short(`Regarding your requirement: ${title}`, 110), text };
-}
-
-// An organisation found by the Client Finder: it has no posted requirement, so the first email introduces us
-function pitchLine(ctx: Ctx): string {
-  const company = ctx.settings?.company_name || "our company";
-  const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
-  if (!desc) return `${company} builds immersive AR, VR and XR solutions for education, real estate, healthcare, drones and brand experiences.`;
-  return desc.toLowerCase().startsWith(company.toLowerCase()) ? desc : `${company} offers ${ctx.offering?.name ?? "this"}: ${desc}`;
-}
-
-function prospectEmail(ctx: Ctx, aiOpening?: string | null): { subject: string; text: string } {
-  const org = orgName(ctx);
-  const offer = ctx.offering?.name ?? "immersive AR / VR solutions";
-  const opening = aiOpening?.trim() || `I'm reaching out because ${org} could benefit from ${offer}.`;
+// "Dear Ravi," when we know a plausible first name, else "Hello,"
+function greeting(ctx: Ctx): string {
   const first = String(ctx.opp.contactName ?? "").trim().split(/\s+/)[0];
-  const text = [
-    first && /^[A-Za-z][A-Za-z.'-]{1,30}$/.test(first) ? `Hello ${first},` : "Hello,",
-    "",
-    opening,
-    "",
-    pitchLine(ctx),
-    "",
-    `Would a short 15-minute call be useful to see if this fits ${org}? Just reply with a convenient time, or pick one here: ${ctx.bookingLink}`,
-    "",
-    signature(ctx.settings),
-    "",
-    OPT_OUT,
-  ].join("\n");
-  return { subject: short(`${offer} for ${org}`, 110), text };
+  return first && /^[A-Za-z][A-Za-z.'-]{1,30}$/.test(first) ? `Dear ${first},` : "Hello,";
 }
 
-export function followupEmail(ctx: Ctx): string {
+function pitchLine(ctx: Ctx): string {
+  const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
+  if (!desc) return `${company(ctx)} works on ${offerName(ctx)}${ctx.settings?.about ? ` — ${firstSentence(ctx.settings.about)}` : "."}`;
+  return desc.toLowerCase().startsWith(company(ctx).toLowerCase()) ? desc : `At ${company(ctx)}, we offer ${offerName(ctx)}: ${desc}`;
+}
+
+// tender / portal titles are often SHOUTED and carry reference numbers: keep them readable
+function cleanTitle(t: string): string {
+  let s = String(t ?? "").replace(/\s+/g, " ").replace(/\b(tender|bid|nit|rfp|rfq)\s*(no\.?|number)?\s*[:#-]?\s*[A-Z0-9/_-]{6,}\b/gi, "").trim();
+  if (s === s.toUpperCase()) s = s.toLowerCase().replace(/(^|\.\s+)\w/g, (c) => c.toUpperCase());
+  return s.replace(/^[-–:,\s]+|[-–:,\s]+$/g, "");
+}
+
+export function firstEmail(ctx: Ctx, aiOpening?: string | null): Mail {
+  const cta = { label: "Pick a call time", url: ctx.bookingLink };
   if (isProspect(ctx)) {
-    return [
-      "Hello,",
-      "",
-      `Just following up on my note about ${ctx.offering?.name ?? "our AR / VR solutions"} for ${orgName(ctx)}.`,
-      `If it's of interest, a 15-minute call is enough to see if we're a fit. Reply with a convenient time, or pick one here: ${ctx.bookingLink}`,
-      "",
-      signature(ctx.settings),
-      "",
-      OPT_OUT,
-    ].join("\n");
+    const org = orgName(ctx);
+    return {
+      subject: short(`${offerName(ctx)} for ${org}`, 80),
+      paragraphs: [
+        greeting(ctx),
+        aiOpening?.trim() || `I'm reaching out because ${org} looks like a good fit for ${offerName(ctx)}.`,
+        pitchLine(ctx),
+        `Would a short 15-minute call be useful to see whether this fits ${org}? You can reply with a convenient time, or pick a slot below.`,
+      ],
+      cta,
+    };
   }
-  return [
-    "Hello,",
-    "",
-    `Just following up on my earlier email about "${short(ctx.opp.title ?? "", 90)}".`,
-    "If it is still open, we'd be glad to help. A 15-minute call is enough to see if we're a fit. " +
-      `Reply with a convenient time, or pick one here: ${ctx.bookingLink}`,
-    "",
-    signature(ctx.settings),
-    "",
-    OPT_OUT,
-  ].join("\n");
+  const title = short(cleanTitle(ctx.opp.title ?? ""), 90);
+  const where = host(ctx.opp.url);
+  return {
+    subject: short(`${title} — ${company(ctx)}`, 88),
+    paragraphs: [
+      greeting(ctx),
+      aiOpening?.trim() || `I came across your requirement for “${title}”${where ? ` on ${where}` : ""} and wanted to reach out, as this is exactly the kind of work we do.`,
+      pitchLine(ctx),
+      "Would you be open to a short 15-minute call to understand your requirement? You can reply with a convenient time, or pick a slot below.",
+    ],
+    cta,
+  };
 }
 
-// The AI writes only the personal opening line of the first email; the rest is your fixed text.
+/** Follow-up n (1 = day 3, 2 = day 7, 3 = day 14, the last one). Sent into the same thread. */
+export function followupEmail(ctx: Ctx, n: number): Mail {
+  const about = isProspect(ctx) ? `${offerName(ctx)} for ${orgName(ctx)}` : `“${short(cleanTitle(ctx.opp.title ?? ""), 90)}”`;
+  const cta = { label: "Pick a call time", url: ctx.bookingLink };
+  const paragraphs = n <= 1
+    ? [
+      "Hello,",
+      `I wanted to follow up on my note about ${about}. If it's still open, a quick 15-minute call is usually enough to see whether we're a good fit, and I'm happy to work around your schedule.`,
+    ]
+    : n === 2
+    ? [
+      "Hello,",
+      `In case it helps with ${about}: ${pitchLine(ctx)}`,
+      "If someone else in your team looks after this, I'd be grateful if you could point me to them.",
+    ]
+    : [
+      "Hello,",
+      `I don't want to fill your inbox, so this will be my last note about ${about}.`,
+      "If it comes up again, just reply to this email and we'll pick it up from there.",
+    ];
+  return { subject: "", paragraphs, cta: n >= 3 ? null : cta };
+}
+
+// The AI writes only the personal opening line of the first email; the rest is fixed text.
 export function openingPrompt(ctx: Ctx): ChatMsg[] {
   if (isProspect(ctx)) {
     return [
       {
         role: "system",
         content:
-          "You write the first sentence of a polite, personal B2B introduction email from an Indian technology company to an organisation that has NOT asked for anything. " +
+          `You write the first sentence of a polite, personal B2B introduction email from ${company(ctx)} to an organisation that has NOT asked for anything. ` +
           "One or two sentences, max 45 words, plain text, no greeting, no signature, no links, no prices, no promises, no flattery. " +
           "Mention something specific about the organisation from its description and connect it to our offering.",
       },
       {
         role: "user",
         content: `Organisation: ${orgName(ctx)}\nAbout them (from their website): ${short(String(ctx.opp.summary ?? ""), 500)}\n` +
-          `Our offering: ${ctx.offering?.name ?? "AR/VR/XR solutions"} — ${short(String(ctx.offering?.description ?? ""), 200)}`,
+          `Our offering: ${offerName(ctx)} — ${short(String(ctx.offering?.description ?? ""), 200)}`,
       },
     ];
   }
@@ -203,14 +200,14 @@ export function openingPrompt(ctx: Ctx): ChatMsg[] {
     {
       role: "system",
       content:
-        "You write the first sentence of a polite B2B sales email from an Indian technology company. " +
+        `You write the first sentence of a polite B2B sales email from ${company(ctx)}. ` +
         "One or two sentences, max 45 words, plain text, no greeting, no signature, no links, no prices, no promises. " +
         "Refer to their requirement specifically and say why we are reaching out.",
     },
     {
       role: "user",
       content: `Their requirement: ${ctx.opp.title}\nDetails: ${short(String(ctx.opp.summary ?? ""), 600)}\n` +
-        `Our matching offering: ${ctx.offering?.name ?? "AR/VR/XR solutions"}`,
+        `Our matching offering: ${offerName(ctx)}`,
     },
   ];
 }
@@ -225,9 +222,12 @@ export function cleanOpening(s: string | null | undefined): string | null {
 // ───────────── Understanding a reply with simple rules ─────────────
 const AUTO = /\b(out of (the )?office|automatic reply|auto ?reply|autoreply|on leave|away from (the )?office|vacation|annual leave|currently unavailable|will be back on)\b/;
 const BOUNCE = /\b(delivery status notification|undeliverable|mail delivery (failed|subsystem)|address not found|user unknown|mailbox unavailable|recipient address rejected)\b/;
-const UNSUB = /\b(unsubscribe|remove me|stop emailing|stop sending|do not (contact|email)|don't (contact|email)|dont (contact|email)|spam)\b/;
+const UNSUB = /\b(unsubscribe|remove me|stop emailing|stop sending|do not (contact|email)|don't (contact|email)|dont (contact|email)|mark(ed)? (as|this as) spam)\b/;
+// "not now" is not "no": the bot checks back later instead of closing the door
+const LATER =
+  /\b(not (right )?now|not at (the|this) moment|not at present|maybe later|later on|some ?time later|next (week|month|quarter|year|session|financial year)|after (the )?(exams?|diwali|holidays?|vacation|budget|elections?|march|april)|in (january|february|march|april|may|june|july|august|september|october|november|december)|budget (is )?not (yet )?(approved|sanctioned|available)|no budget (right now|this year|at the moment)|get back to you later|contact (us|me) later|abhi nahi|baad mein|baad me)\b/;
 const NOT_INT =
-  /\b(not interested|no thanks|no thank you|not required|no requirement|not needed|no need|not looking|we are not looking|already (have|hired|awarded|selected|finali[sz]ed|closed)|has been (awarded|closed|filled)|position (is )?filled|tender (is )?closed|not at the moment|not now|nahi chahiye|interest nahi|zarurat nahi)\b/;
+  /\b(not interested|no thanks|no thank you|not required|no requirement|not looking|we are not looking|already (have|hired|awarded|selected|finali[sz]ed|closed)|has been (awarded|closed|filled)|position (is )?filled|tender (is )?closed|nahi chahiye|interest nahi|zarurat nahi)\b/;
 const INTEREST =
   /\b(interested|sounds good|let'?s (talk|connect|discuss|speak)|call me|please call|give me a call|can we (talk|connect|speak)|share (the )?(details|proposal|quotation|quote|brochure|deck|portfolio)|send (the )?(details|proposal|quote|quotation|brochure)|yes|sure|okay|ok|go ahead|schedule|available|happy to|works for me|please connect|haan|ha ji|theek hai)\b/;
 const QUESTION = /\?|\b(how much|price|pricing|cost|rate|quotation for|what is|what are|do you|can you|could you|which|timeline|how long|kitna)\b/;
@@ -267,6 +267,7 @@ export function ruleIntent(textIn: string, subject: string, offeredSlots: Slot[]
   if (has(s, BOUNCE) || has(t, BOUNCE)) return { intent: "bounce", slotIndex: null };
   if (has(s, AUTO) || (has(t, AUTO) && t.split(" ").length < 80)) return { intent: "auto_reply", slotIndex: null };
   if (has(t, UNSUB) || /^ (stop|no|nope|nahi) $/.test(t)) return { intent: "unsubscribe", slotIndex: null };
+  if (has(t, LATER)) return { intent: "later", slotIndex: null };
   if (has(t, NOT_INT)) return { intent: "not_interested", slotIndex: null };
   const slot = pickSlot(textIn, offeredSlots);
   if (slot !== null) return { intent: "book", slotIndex: slot };
@@ -275,26 +276,32 @@ export function ruleIntent(textIn: string, subject: string, offeredSlots: Slot[]
   return { intent: "other", slotIndex: null };
 }
 
-// Reply text used when there is no AI (and as the fallback when the AI's answer isn't safe)
+/** What the client gets while the bot waits for the owner. */
+export function holdingReply(_ctx: Ctx): string {
+  return "Thank you, that's a good question. Let me confirm the details with our team, and I'll get back to you today.";
+}
+
+// Reply text used when there is no AI (and as the fallback when the AI's answer isn't safe). No signature.
 export function ruleReply(intent: Intent, ctx: Ctx, opts: { slot?: Slot | null; requestedTime?: string | null; phone?: string | null } = {}): string {
-  const sig = signature(ctx.settings);
-  const phoneAsk = ctx.phoneKnown || opts.phone ? "" : "\nPlease also share the best phone number to reach you.";
+  const phoneAsk = ctx.phoneKnown || opts.phone ? "" : "\n\nCould you also share the best phone number to reach you?";
   switch (intent) {
     case "book":
       return `Thank you! Your call is confirmed for ${opts.slot?.label} (India time). ` +
-        `Our team will call you${opts.phone ? ` on ${opts.phone}` : ""}.${phoneAsk}\nIf anything changes, just reply to this email.\n\n${sig}`;
+        `We'll call you${opts.phone ? ` on ${opts.phone}` : ""} at that time.${phoneAsk}\n\nIf anything changes, just reply to this email.`;
     case "interested":
       if (opts.requestedTime) {
-        return `Thank you! We've noted "${opts.requestedTime}" for a call. Our team will confirm the exact time shortly.${phoneAsk}\n\n${sig}`;
+        return `Thank you! I've noted "${opts.requestedTime}" for a call and will confirm the exact time shortly.${phoneAsk}`;
       }
-      if (!ctx.slots.length) return `Thank you! Our team will get in touch shortly to fix a time for a short call.${phoneAsk}\n\n${sig}`;
-      return `Thank you for your reply! Happy to set up a short 15-minute call. Which of these times suits you (India time)? Just reply with 1, 2 or 3:\n\n${slotList(ctx.slots)}\n\nIf none of these work, reply with a time that does.${phoneAsk}\n\n${sig}`;
+      if (!ctx.slots.length) return `Thank you for your reply! I'll get back to you shortly with a time for a short call.${phoneAsk}`;
+      return `Thank you for your reply! Happy to set up a short 15-minute call. Which of these times suits you (India time)? Just reply with 1, 2 or 3:\n\n${slotList(ctx.slots)}\n\nIf none of these work, reply with a time that does.${phoneAsk}`;
+    case "later":
+      return "Thank you for letting me know. I'll get back in touch then, and if anything changes before that, just reply to this email. When would be a good time to check back?";
     case "not_interested":
-      return `Understood, thank you for letting us know. We won't contact you about this again. All the best!\n\n${sig}`;
+      return "Understood, thank you for letting me know. I won't contact you about this again. All the best!";
     case "question":
-    case "human":
+    case "ask_owner":
     case "other":
-      return `Thank you for your reply! I've passed your message to our team, and they will get back to you shortly.\n\n${sig}`;
+      return holdingReply(ctx);
     default:
       return "";
   }
@@ -308,37 +315,43 @@ export function replyPrompt(ctx: Ctx, newReply: string): ChatMsg[] {
     `${o.use_cases ? ` Uses: ${short(String(o.use_cases), 200)}.` : ""}${o.price_range ? ` Price: ${o.price_range}.` : ""}`
   ).join("\n");
   const faqs = ctx.faqs.slice(0, 25).map((f) => `Q: ${f.question}\nA: ${short(String(f.answer ?? ""), 300)}`).join("\n");
+  const facts = (ctx.ownerFacts ?? []).slice(-15).map((f) => `- ${short(String(f), 500)}`).join("\n");
+  const signer = s.signer_name || s.bot_signature || "the sales team";
+  const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const system = [
-    `You are the email sales assistant of ${s.company_name || "our company"}, an Indian company. You sign as "${s.bot_signature || "Sales Assistant"}".`,
+    `You are ${signer}${s.signer_title ? `, ${s.signer_title}` : ""} at ${s.company_name || "our company"}, writing email replies to a potential client. You hold the whole conversation yourself.`,
     `About the company: ${s.about ?? ""}`,
-    `Tone: ${s.tone ?? "Friendly, professional and concise."}`,
+    `Tone: ${s.tone ?? "Warm, professional and concise. Sound like a helpful sales consultant, not a robot."}`,
+    `Today is ${today} (India time).`,
     "",
     "OUR OFFERINGS:",
-    offerings || "- AR, VR and XR solutions",
+    offerings || "- (none listed)",
     faqs ? `\nFAQS:\n${faqs}` : "",
+    facts ? `\nFACTS CONFIRMED BY OUR TEAM FOR THIS CLIENT (you may use these exactly):\n${facts}` : "",
     "",
     isProspect(ctx)
-      ? `WE INTRODUCED OURSELVES TO: ${orgName(ctx)} (they did not post a requirement), offering ${ctx.offering?.name ?? "our solutions"}.`
+      ? `WE INTRODUCED OURSELVES TO: ${orgName(ctx)} (they did not post a requirement), offering ${offerName(ctx)}.`
       : `THE REQUIREMENT WE CONTACTED THEM ABOUT: ${ctx.opp.title}${ctx.opp.summary ? ` — ${short(String(ctx.opp.summary), 400)}` : ""}`,
     "",
-    "YOUR GOAL: book a short 15-minute call with our team.",
-    ctx.slots.length ? `FREE CALL TIMES (India time) you may offer, by number:\n${slotList(ctx.slots)}` : "There are no free call times right now: say our team will propose a time.",
+    "YOUR GOAL: answer them helpfully and book a short 15-minute call with our team.",
+    ctx.slots.length ? `FREE CALL TIMES (India time) you may offer, by number:\n${slotList(ctx.slots)}` : "There are no free call times right now: say you'll confirm a time shortly.",
     `Do we already have their phone number? ${ctx.phoneKnown ? "yes" : "no — politely ask for it once"}.`,
     "",
     "RULES:",
-    "- Only use facts from OUR OFFERINGS and FAQS. Never invent prices, discounts, delivery dates, client names or promises.",
-    "- If they ask something you can't answer from those facts (exact price, legal terms, custom specs), say our team will confirm on the call or by email, and set intent to \"human\" if they need an answer before a call.",
-    "- Keep the reply under 120 words, plain text, no markdown, no links. End with the signature lines: Regards, then your name.",
-    "- Reply in the same language the client used: English, Hindi (Devanagari) or Hinglish (Hindi in English letters).",
-    "- If they clearly picked one of the free times, set intent \"book\" and slot to its number (1-3), and confirm that time.",
-    "- If they suggest their own time, set intent \"interested\" and put it in requested_time.",
+    "- Only use facts from OUR OFFERINGS, FAQS and FACTS CONFIRMED BY OUR TEAM. Never invent prices, discounts, delivery dates, client names, certifications or promises.",
+    "- If they ask something those facts don't answer (an exact price for their case, custom specs, a discount, legal or payment terms, documents), set intent \"ask_owner\", put their exact question in \"question_for_team\", and reply with one short line saying you'll confirm with the team and get back today. Do not guess.",
+    "- If they say not now / later / next month / after some event, set intent \"later\", thank them, and ask when to check back. Put the date or period they mention in requested_time.",
+    "- If they clearly picked one of the free times, set intent \"book\" and slot to its number (1-3).",
+    "- If they propose their own time, set intent \"interested\", put their words in requested_time and the exact time as ISO 8601 with +05:30 in requested_iso (null if unclear).",
     "- If they say no / not interested / already done, set intent \"not_interested\" and thank them briefly.",
+    "- Keep the reply under 120 words, plain text, no markdown, no links. You may open with a short greeting. Do NOT add a signature (it is added for you).",
+    "- Reply in the same language the client used: English, Hindi (Devanagari) or Hinglish (Hindi in English letters).",
     "",
-    'Answer ONLY with JSON: {"intent":"book|interested|question|not_interested|human|other","reply":"email text","slot":null,"requested_time":null,"name":null,"phone":null,"organization":null,"summary":"one line for our team"}',
+    'Answer ONLY with JSON: {"intent":"book|interested|question|ask_owner|later|not_interested|other","reply":"email text","slot":null,"requested_time":null,"requested_iso":null,"question_for_team":null,"name":null,"phone":null,"organization":null,"summary":"one line for our team"}',
   ].filter((x) => x !== "").join("\n");
 
   const msgs: ChatMsg[] = [{ role: "system", content: system }];
-  for (const m of ctx.history.slice(-10)) {
+  for (const m of ctx.history.slice(-12)) {
     msgs.push({ role: m.role === "visitor" ? "user" : "assistant", content: short(String(m.content ?? ""), 1500) });
   }
   msgs.push({ role: "user", content: short(newReply, 3000) });
@@ -352,6 +365,7 @@ export function safeAiReply(reply: string, ctx: Ctx): boolean {
   const known = [
     ...ctx.offerings.map((o) => `${o.price_range ?? ""} ${o.description ?? ""}`),
     ...ctx.faqs.map((f) => f.answer ?? ""),
+    ...(ctx.ownerFacts ?? []),
   ].join(" ").toLowerCase();
   const MONEY = /(₹|rs\.?|inr|\$|usd)\s?[\d,.]+|[\d,.]+\s?(lakh|lac|crore|k\b)/gi;
   const digitsOf = (m: string) => m.replace(/[^\d]/g, "");
@@ -360,20 +374,27 @@ export function safeAiReply(reply: string, ctx: Ctx): boolean {
     const digits = digitsOf(m);
     if (digits && !knownAmounts.has(digits)) return false;
   }
-  const site = String(ctx.settings?.website ?? "plinkmind.world").replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase();
+  const site = String(ctx.settings?.website ?? "").replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase();
   const links = r.match(/https?:\/\/[^\s)]+|www\.[^\s)]+/gi) ?? [];
-  if (links.some((l) => !l.toLowerCase().includes(site) && !ctx.bookingLink.startsWith(l.replace(/[.,]$/, "")))) return false;
+  if (links.some((l) => !(site && l.toLowerCase().includes(site)) && !ctx.bookingLink.startsWith(l.replace(/[.,]$/, "")))) return false;
   return true;
 }
 
-const ALLOWED: Intent[] = ["book", "interested", "question", "not_interested", "human", "other"];
+const ALLOWED: Intent[] = ["book", "interested", "question", "ask_owner", "later", "not_interested", "other"];
+
+// "2026-12-07T16:00:00+05:30" → "2026-12-07T10:30:00.000Z"; anything unclear → null
+function isoOrNull(v: unknown): string | null {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v.trim())) return null;
+  const t = new Date(v.trim()).getTime();
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
 
 // Final decision: rules first for the safety cases, the AI for everything else.
 export function decide(newReplyRaw: string, subject: string, ctx: Ctx, aiRaw: any | null): Decision {
   const text = newPartOfReply(newReplyRaw) || String(newReplyRaw ?? "").slice(0, 4000);
   const rule = ruleIntent(text, subject, ctx.slots);
   const phone = extractPhone(text);
-  const base = { name: null, phone, organization: null, requestedTime: null as string | null };
+  const base = { name: null, phone, organization: null, requestedTime: null as string | null, requestedIso: null as string | null };
 
   // these never go to the AI
   if (["bounce", "auto_reply", "unsubscribe"].includes(rule.intent)) {
@@ -381,40 +402,53 @@ export function decide(newReplyRaw: string, subject: string, ctx: Ctx, aiRaw: an
   }
 
   if (aiRaw && typeof aiRaw === "object") {
-    let intent = (ALLOWED.includes(aiRaw.intent) ? aiRaw.intent : "other") as Intent;
+    const rawIntent = aiRaw.intent === "human" ? "ask_owner" : aiRaw.intent;
+    let intent = (ALLOWED.includes(rawIntent) ? rawIntent : "other") as Intent;
     let slotIndex: number | null = null;
     if (intent === "book") {
       const n = Number(aiRaw.slot);
       slotIndex = Number.isInteger(n) && n >= 1 && n <= ctx.slots.length ? n - 1 : rule.slotIndex;
       if (slotIndex === null) intent = "interested";
     }
-    // the words "not interested" etc. are clear enough to trust over the AI only if the AI isn't sure
-    if (rule.intent === "not_interested" && (intent === "other" || intent === "question")) intent = "not_interested";
+    // the words "not interested" / "later" are clear enough to trust over an unsure AI
+    if ((rule.intent === "not_interested" || rule.intent === "later") && (intent === "other" || intent === "question")) intent = rule.intent;
     const aiPhone = extractPhone(String(aiRaw.phone ?? ""));
     const d: Decision = {
       intent,
       slotIndex,
       requestedTime: typeof aiRaw.requested_time === "string" && aiRaw.requested_time.trim() ? aiRaw.requested_time.trim().slice(0, 120) : null,
+      requestedIso: isoOrNull(aiRaw.requested_iso),
       name: typeof aiRaw.name === "string" && aiRaw.name.trim().length > 1 ? aiRaw.name.trim().slice(0, 80) : null,
       phone: phone ?? aiPhone,
       organization: typeof aiRaw.organization === "string" && aiRaw.organization.trim().length > 1 ? aiRaw.organization.trim().slice(0, 150) : null,
-      summary: String(aiRaw.summary ?? "").slice(0, 300),
+      summary: String(aiRaw.question_for_team || aiRaw.summary || "").slice(0, 300),
       reply: String(aiRaw.reply ?? "").trim(),
       by: "ai",
     };
+    if (d.intent === "ask_owner") {
+      d.reply = safeAiReply(d.reply, ctx) && d.reply.length < 400 ? d.reply : holdingReply(ctx);
+      return d;
+    }
     if (!safeAiReply(d.reply, ctx)) {
-      // unsafe or empty AI text → our fixed text; a question the AI couldn't answer safely goes to the team
-      if (d.intent === "question" || d.intent === "other") d.intent = "human";
-      d.reply = ruleReply(d.intent, ctx, { slot: d.slotIndex !== null ? ctx.slots[d.slotIndex] : null, requestedTime: d.requestedTime, phone: d.phone });
+      // unsafe or empty AI text: a question the AI couldn't answer safely goes to the owner
+      if (d.intent === "question" || d.intent === "other") {
+        d.intent = "ask_owner";
+        d.reply = holdingReply(ctx);
+        d.summary = d.summary || short(text.replace(/\s+/g, " "), 200);
+      } else {
+        d.reply = ruleReply(d.intent, ctx, { slot: d.slotIndex !== null ? ctx.slots[d.slotIndex] : null, requestedTime: d.requestedTime, phone: d.phone });
+      }
       d.by = "rules";
     }
     return d;
   }
 
-  // no AI: simple rules. Questions and anything unclear go to the team.
+  // no AI: simple rules. Questions and anything unclear go to the owner (the bot sends a holding reply).
   let intent = rule.intent;
-  if (intent === "question" || intent === "other") intent = "human";
-  const requestedTime = intent === "interested" && TIME.test(norm(text)) && rule.slotIndex === null ? short(text.replace(/\s+/g, " ").trim(), 120) : null;
+  if (intent === "question" || intent === "other") intent = "ask_owner";
+  const requestedTime = (intent === "interested" && TIME.test(norm(text)) && rule.slotIndex === null) || intent === "later"
+    ? short(text.replace(/\s+/g, " ").trim(), 120)
+    : null;
   return {
     ...base,
     intent,
@@ -424,4 +458,21 @@ export function decide(newReplyRaw: string, subject: string, ctx: Ctx, aiRaw: an
     summary: short(text.replace(/\s+/g, " "), 200),
     by: "rules",
   };
+}
+
+/** The bot turns the owner's private answer into a reply to the client (AI prompt). */
+export function ownerAnswerPrompt(ctx: Ctx, question: string, answer: string): ChatMsg[] {
+  const s = ctx.settings ?? {};
+  return [
+    {
+      role: "system",
+      content: [
+        `You are ${s.signer_name || s.bot_signature || "the sales team"} at ${s.company_name || "our company"}. A client asked a question; our team has given you the answer.`,
+        "Write the email reply to the client using ONLY the team's answer. Keep every number, date and condition exactly as given. Do not add facts.",
+        "Under 120 words, plain text, no markdown, no signature. Same language as the client's question. End by moving towards a short call if it fits naturally.",
+      ].join("\n"),
+    },
+    ...ctx.history.slice(-6).map((m) => ({ role: (m.role === "visitor" ? "user" : "assistant") as "user" | "assistant", content: short(String(m.content ?? ""), 1200) })),
+    { role: "user", content: `CLIENT'S QUESTION: ${question}\n\nOUR TEAM'S ANSWER: ${answer}\n\nWrite the reply.` },
+  ];
 }

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Plus, Download, Phone, Mail, Search, MessagesSquare, Flame, BrainCircuit, FileText, CalendarCheck, UserCheck, Trash2, X } from 'lucide-react';
+import { Plus, Download, Phone, Mail, Search, MessagesSquare, Flame, BrainCircuit, FileText, CalendarCheck, UserCheck, Trash2, X, HelpCircle } from 'lucide-react';
 import { supabase, STAGES, inr, timeAgo } from '../lib/supabase';
 import Modal from '../components/Modal';
+import LeadDetail from '../components/LeadDetail';
 import { Field } from '../components/CrudPage';
 import { csvDate, datedFilename, downloadCsv } from '../lib/csv';
 import { useTeam, initials, avatarColor } from '../lib/team';
@@ -65,6 +66,8 @@ export default function Leads() {
   const [convByLead, setConvByLead] = useState({});
   const [opts, setOpts] = useState({ offering_id: [], event_id: [] });
   const [editing, setEditing] = useState(null);
+  const [viewing, setViewing] = useState(null); // lead detail: conversation + timeline
+  const [asks, setAsks] = useState(() => new Set()); // leads where the bot waits for the team's answer
   const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get('q') ?? ''); // from the search box in the top bar
   const [offering, setOffering] = useState('');
   const [error, setError] = useState('');
@@ -91,6 +94,14 @@ export default function Leads() {
     setLeads(data ?? []);
     const { data: convs } = await supabase.from('conversations').select('id, lead_id').not('lead_id', 'is', null);
     setConvByLead(Object.fromEntries((convs ?? []).map((c) => [c.lead_id, c.id])));
+    const { data: qs } = await supabase.from('owner_questions').select('lead_id').eq('status', 'open');
+    setAsks(new Set((qs ?? []).map((x) => x.lead_id).filter(Boolean)));
+    // /leads?lead=<id> (from Conversations or an alert) opens that lead
+    const want = new URLSearchParams(window.location.search).get('lead');
+    if (want) {
+      const l = (data ?? []).find((x) => x.id === want);
+      if (l) setViewing(l);
+    }
   };
 
   useEffect(() => {
@@ -201,7 +212,7 @@ export default function Leads() {
       <div className="page-head">
         <div>
           <h1>Leads</h1>
-          <p className="muted">Leads captured by the chatbot appear here automatically. Move them forward as deals progress.</p>
+          <p className="muted">Every client who replies to the bot becomes a lead here. Click a lead to read the whole conversation and what the bot did.</p>
         </div>
         <div className="row">
           {scoring && <span className="small muted">{scoring}</span>}
@@ -280,7 +291,7 @@ export default function Leads() {
               {col.map((l) => (
                 <div key={l.id} className={`kcard ${selected.has(l.id) ? 'selected' : ''}`} draggable
                   onDragStart={(e) => e.dataTransfer.setData('id', l.id)}
-                  onClick={() => setEditing({ ...l })}>
+                  onClick={() => setViewing(l)}>
                   <div className="kcard-top">
                     <input type="checkbox" className="opp-check" checked={selected.has(l.id)}
                       onClick={(e) => e.stopPropagation()} onChange={() => toggleSelect(l.id)} aria-label="Select lead" />
@@ -289,6 +300,7 @@ export default function Leads() {
                   </div>
                   {l.organization && <div className="small muted">{l.organization}{l.city ? ` · ${l.city}` : ''}</div>}
                   {l.offerings?.name && <span className="tag">{l.offerings.name}</span>}
+                  {asks.has(l.id) && <div className="tag hot-tag" style={{ marginTop: 4 }}><HelpCircle size={11} className="inline-icon" /> Bot asks you</div>}
                   {l.interest && <div className="small clamp2">{l.interest}</div>}
                   {l.temperature && (
                     <div className={`temp ${TEMP[l.temperature]?.cls}`} title={l.ai_note || ''}>
@@ -315,6 +327,10 @@ export default function Leads() {
           );
         })}
       </div>
+
+      {viewing && !editing && (
+        <LeadDetail lead={viewing} onClose={() => setViewing(null)} onEdit={() => { setEditing({ ...viewing }); setViewing(null); }} />
+      )}
 
       {editing && (
         <Modal wide title={editing.id ? editing.name || 'Lead' : 'New lead'} onClose={() => setEditing(null)}

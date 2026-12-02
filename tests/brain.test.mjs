@@ -1,0 +1,87 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { decide, firstEmail, followupEmail, ruleIntent, safeAiReply, holdingReply, replyPrompt } from '../supabase/functions/autopilot/brain.ts';
+
+const slots = [
+  { label: 'Thu, 3 Dec, 11:00 am', iso: '2026-12-03T05:30:00.000Z' },
+  { label: 'Thu, 3 Dec, 3:00 pm', iso: '2026-12-03T09:30:00.000Z' },
+  { label: 'Fri, 4 Dec, 11:00 am', iso: '2026-12-04T05:30:00.000Z' },
+];
+const ctx = (over = {}) => ({
+  settings: { company_name: 'PlinkMind', signer_name: 'Sawai Singh', website: 'https://plinkmind.world' },
+  offerings: [{ id: 'o1', name: 'VR Lab', description: 'PlinkMind sets up VR labs for schools.', price_range: '₹3–6 lakh' }],
+  faqs: [],
+  opp: { title: 'Supply of VR lab for Govt. School, Barmer', url: 'https://eproc.rajasthan.gov.in/x', kind: null },
+  offering: { id: 'o1', name: 'VR Lab', description: 'PlinkMind sets up VR labs for schools.' },
+  slots, history: [], phoneKnown: false, bookingLink: 'https://app.example/chat?page=opp-1', ownerFacts: [],
+  ...over,
+});
+
+test('"not right now, maybe in March" is later, not a refusal', () => {
+  assert.equal(ruleIntent('Not right now, maybe in March we can discuss.', '', slots).intent, 'later');
+  assert.equal(ruleIntent('Abhi nahi, baad mein baat karte hain', '', slots).intent, 'later');
+});
+
+test('a clear no is still not interested; remove me is unsubscribe', () => {
+  assert.equal(ruleIntent('We are not interested, thanks.', '', slots).intent, 'not_interested');
+  assert.equal(ruleIntent('Please remove me from your list', '', slots).intent, 'unsubscribe');
+});
+
+test('without AI, a question the bot cannot answer goes to the owner, with a holding reply', () => {
+  const d = decide('What would the price be for 20 schools?', '', ctx(), null);
+  assert.equal(d.intent, 'ask_owner');
+  assert.match(d.reply, /confirm/i);
+});
+
+test('picking "2" books the second offered time', () => {
+  const d = decide('2 works for me', '', ctx(), null);
+  assert.equal(d.intent, 'book');
+  assert.equal(d.slotIndex, 1);
+});
+
+test('AI answer with a price the owner gave is safe to send', () => {
+  const c = ctx({ ownerFacts: ['For 20 schools the price is ₹48 lakh including training.'] });
+  assert.equal(safeAiReply('For 20 schools it would be ₹48 lakh, including teacher training.', c), true);
+  assert.equal(safeAiReply('For 20 schools it would be ₹99 lakh.', c), false);
+  const d = decide('What is the price for 20 schools?', '', c, { intent: 'question', reply: 'For 20 schools it would be ₹48 lakh, including teacher training. Shall we set up a call?' });
+  assert.equal(d.by, 'ai');
+  assert.equal(d.intent, 'question');
+});
+
+test('unsafe AI answer to a question becomes ask_owner with the holding reply', () => {
+  const d = decide('What is the price?', '', ctx(), { intent: 'question', reply: 'It is ₹12,000 per student.' });
+  assert.equal(d.intent, 'ask_owner');
+  assert.equal(d.reply, holdingReply(ctx()));
+});
+
+test('AI may book a time the client proposed (requested_iso)', () => {
+  const d = decide('Can we talk Monday 4 pm?', '', ctx(), { intent: 'interested', reply: 'Monday 4 pm works, I will confirm shortly.', requested_time: 'Monday 4 pm', requested_iso: '2026-12-07T16:00:00+05:30' });
+  assert.equal(d.requestedIso, '2026-12-07T10:30:00.000Z');
+});
+
+test('old AI intent "human" is treated as ask_owner', () => {
+  const d = decide('Can you send the GeM listing?', '', ctx(), { intent: 'human', reply: 'Let me check with the team and get back to you today.' });
+  assert.equal(d.intent, 'ask_owner');
+});
+
+test('first email: professional subject, greeting, call-to-action, no signature inside', () => {
+  const m = firstEmail(ctx(), null);
+  assert.ok(!/regarding your requirement/i.test(m.subject));
+  assert.ok(m.subject.length <= 90);
+  assert.match(m.paragraphs[0], /^(Dear|Hello)/);
+  assert.equal(m.cta.url, 'https://app.example/chat?page=opp-1');
+  assert.ok(!m.paragraphs.join('\n').includes('Regards'));
+});
+
+test('three different follow-ups; the last one closes politely', () => {
+  const t = [1, 2, 3].map((n) => followupEmail(ctx(), n).paragraphs.join(' '));
+  assert.equal(new Set(t).size, 3);
+  assert.match(t[2], /last/i);
+});
+
+test('the prompt tells the AI the owner facts and the new intents', () => {
+  const sys = replyPrompt(ctx({ ownerFacts: ['Delivery takes 6 weeks.'] }), 'When can you deliver?')[0].content;
+  assert.match(sys, /Delivery takes 6 weeks/);
+  assert.match(sys, /ask_owner/);
+  assert.match(sys, /later/);
+});

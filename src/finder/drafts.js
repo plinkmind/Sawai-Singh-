@@ -32,7 +32,7 @@ export function draftFor(opp, offering, settings, yourName) {
   const org = (opp.org_name || title).split(' — ')[0];
   const subject = prospect
     ? short(`${offering?.name ?? company} for ${org}`, 110)
-    : short(`Regarding your requirement: ${title}`, 110);
+    : short(`${title} — ${company}`, 110); // same style as the bot's emails
   const body = [
     'Hello,',
     '',

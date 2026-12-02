@@ -20,7 +20,7 @@ export const TABS = [
 export const LIST_TABS = TABS;
 
 /** Bot stages that mean "the Autopilot is talking with them". */
-export const BOT_TALKING = ['emailed', 'sending', 'talking', 'human'];
+export const BOT_TALKING = ['emailed', 'sending', 'talking', 'human', 'waiting_owner', 'later'];
 
 /** Add the filter for one tab to a Supabase query. */
 export function tabQuery(q, tab) {

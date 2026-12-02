@@ -18,6 +18,8 @@ const BOT_BADGE = {
   sending: { cls: 'bot', text: 'Bot is sending…' },
   talking: { cls: 'bot', text: 'Bot is talking with them' },
   human: { cls: 'warn', text: 'Needs you — open the conversation' },
+  waiting_owner: { cls: 'warn', text: 'The bot asked you a question — answer it in Conversations' },
+  later: { cls: 'bot', text: 'Said "not now" — the bot will check back' },
   lead: { cls: 'lead', text: 'Interested — in Leads' },
   no_email: { cls: 'muted', text: 'No email yet — the contact is being looked up; you can also contact them on the source site' },
   unverified: { cls: 'warn', text: 'Email not verified — check it, then use Write email' },
@@ -322,9 +324,10 @@ export default function Opportunities() {
     e.preventDefault();
     setSending(true);
     try {
-      await invoke('notify', { action: 'send_opportunity_email', opportunity_id: composer.opp.id, to: composer.to, subject: composer.subject, body: composer.body });
+      // sent from the connected Gmail (or Brevo); the bot answers their replies and follows up
+      await invoke('autopilot', { action: 'manual_send', opportunity_id: composer.opp.id, to: composer.to, subject: composer.subject, body: composer.body });
       setComposer(null);
-      flash(`Email sent to ${composer.to}. The opportunity is now a lead in your pipeline.`);
+      flash(`Email sent to ${composer.to}. The bot will answer their reply, and they become a lead when they write back.`);
       load();
     } catch (err) {
       setComposer((c) => ({ ...c, error: err.message }));

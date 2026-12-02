@@ -1,13 +1,17 @@
 // PlinkMind Sales — Autopilot: the AI sales bot
 //
-// Every 15 minutes (cron) it:
+// On a schedule it:
 //   1. emails new opportunities that match ≥ "Autopilot min match %" and have a published business email
-//   2. sends one follow-up if there is no reply, then moves silent ones to Waste
-// When someone replies (Brevo inbound webhook, or the team pastes the reply in the Inbox) it:
-//   reads the reply → answers (AI model or simple rules) → offers call times → books the call
-//   → interested = Leads (+ alert with contact details), no = Waste (+ never emailed again)
+//   2. sends up to 3 follow-ups (days 3, 7, 14) if there is no reply, then moves silent ones to Waste
+//   3. checks back with clients who said "not now", and reminds the team of unanswered bot questions
+// Emails go out from the owner's Gmail (Gmail API) or through Brevo. Every 3 minutes it reads new
+// Gmail replies (action check_replies). For each reply it:
+//   reads it → answers (AI model or simple rules) → offers call times → books the call
+//   → every real reply = a lead with the conversation; "not now" = check back later;
+//     a question the bot can't answer = holding reply + the bot asks the team privately (owner_questions);
+//     no = Waste (+ never emailed again)
 //
-// Deploy: supabase functions deploy autopilot --no-verify-jwt   (files: index.ts, brain.ts, ai.ts, extras.ts)
+// Deploy: supabase functions deploy autopilot --no-verify-jwt   (files: index.ts, brain.ts, gmail.ts, emailTemplate.ts, ai.ts, extras.ts …)
 // Secrets: BREVO_API_KEY (or each client's own key, email.ts), CRON_SECRET, SITE_URL (same as the other functions)
 //
 // Actions (POST JSON):
@@ -16,6 +20,11 @@
 //   { action: "add_reply", conversation_id, text }       → logged-in user pasted the client's reply
 //   { action: "team_send", conversation_id, text }       → logged-in user replies by email from the Inbox
 //   { action: "save_ai_key", key }  { action: "test_ai" }  { action: "connect_replies" }  → logged-in user
+//   { action: "check_replies" }                          → cron (every 3 min) or logged-in user: read new Gmail replies
+//   { action: "owner_answer", question_id, answer }      → the team answers the bot's question; the bot replies to the client
+//   { action: "manual_send", opportunity_id, to, subject, body } → "Write email" on Opportunities, the bot handles the replies
+//   { action: "gmail_save_client" | "gmail_auth_url" | "gmail_disconnect" | "gmail_status" | "gmail_test" } → admin
+//   GET ?action=gmail_callback&code&state                → Google sends the owner back here after "Connect Gmail"
 // deno-lint-ignore-file no-explicit-any
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -29,15 +38,18 @@ import {
   addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar, type ProposalDraft, type Temp,
 } from "./extras.ts";
 import {
-  cleanOpening, type Ctx, decide, type Decision, firstEmail, followupEmail, newPartOfReply, openingPrompt, replyPrompt, ruleReply, type Slot,
+  cleanOpening, type Ctx, decide, type Decision, firstEmail, followupEmail, holdingReply, newPartOfReply, openingPrompt, ownerAnswerPrompt,
+  replyPrompt, ruleReply, safeAiReply, type Slot, slotList,
 } from "./brain.ts";
+import { authUrl, exchangeCode, type Gmail, GmailAuthError, gmailClient, headerOf, messageText, plainAddress } from "./gmail.ts";
+import { type Cta, renderEmail, toParagraphs } from "./emailTemplate.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
@@ -120,7 +132,16 @@ const replyAddress = (s: any, token: string) =>
 
 const bookingLink = (token: string) => `${SITE_URL}/chat?page=opp-${token}&start=${encodeURIComponent("Book a call")}`;
 
+const viaGmail = (s: any) => s?.email_via === "gmail";
+
 async function configProblem(s: any): Promise<string | null> {
+  if (!SITE_URL) return "Add the SITE_URL secret in Supabase (your Vercel address), so emails can link to the chatbot.";
+  if (viaGmail(s)) {
+    const { data } = await db.from("app_secrets").select("name").eq("name", "gmail_refresh_token").maybeSingle();
+    if (!data) return "Gmail is not connected: Settings → Bot knowledge → Email → Connect Gmail.";
+    if (s.gmail_error) return `Gmail needs to be connected again (${s.gmail_error}). Settings → Bot knowledge → Email → Connect Gmail.`;
+    return null;
+  }
   if (!(await emailKey(db))) return "Email is not set up: add a Brevo API key (Settings → Bot knowledge → Email) or the BREVO_API_KEY secret in Supabase.";
   if (!EMAIL_RE.test(String(s.sender_email ?? ""))) return "Set a sender email (verified in Brevo) in Bot knowledge.";
   if (!SITE_URL) return "Add the SITE_URL secret in Supabase (your Vercel address), so emails can link to the chatbot.";
@@ -129,7 +150,7 @@ async function configProblem(s: any): Promise<string | null> {
 
 type Attachment = { name: string; content: string }; // content = base64
 
-async function brevoSend(s: any, o: { to: string; subject: string; text: string; replyTo: string; inReplyTo?: string | null; attachments?: Attachment[] }) {
+async function brevoSend(s: any, o: { to: string; subject: string; text: string; html?: string; replyTo: string; inReplyTo?: string | null; attachments?: Attachment[] }) {
   const testTo = String(s.autopilot_test_email ?? "").trim().toLowerCase();
   const testMode = EMAIL_RE.test(testTo);
   const to = testMode ? testTo : o.to;
@@ -140,6 +161,7 @@ async function brevoSend(s: any, o: { to: string; subject: string; text: string;
     replyTo: { email: o.replyTo },
     subject,
     textContent: o.text,
+    ...(o.html ? { htmlContent: o.html } : {}),
     ...(o.attachments?.length ? { attachment: o.attachments } : {}),
   };
   if (o.inReplyTo) payload.headers = { "In-Reply-To": o.inReplyTo, References: o.inReplyTo };
@@ -160,9 +182,86 @@ async function brevoSend(s: any, o: { to: string; subject: string; text: string;
   return { id: String(data?.messageId ?? ""), testMode };
 }
 
+// ───────────── Gmail ─────────────
+let gmailCache: { org: string; gm: Gmail; at: number } | null = null;
+async function gmailFor(s: any): Promise<Gmail> {
+  const org = String(s.org_id ?? "");
+  if (gmailCache && gmailCache.org === org && Date.now() - gmailCache.at < 10 * 60000) return gmailCache.gm;
+  const gm = await gmailClient(db, String(s.gmail_address ?? "").toLowerCase());
+  if (!gm) throw new Error("Gmail is not connected: Settings → Bot knowledge → Email → Connect Gmail.");
+  if (!gm.address) await gm.profile();
+  gmailCache = { org, gm, at: Date.now() };
+  return gm;
+}
+
+// the refresh token stopped working: stop sending, tell the team once
+async function gmailBroken(s: any, message: string) {
+  gmailCache = null;
+  await db.from("bot_settings").update({ gmail_error: message.slice(0, 300) }).eq("id", 1);
+  if (!s.gmail_error) {
+    await db.from("alerts").insert({ kind: "info", title: "Reconnect Gmail: the bot can't send or read emails", body: message, link: "/settings/knowledge" });
+  }
+  s.gmail_error = message;
+}
+
+type Outgoing = { subject: string; paragraphs: string[]; cta?: Cta | null; optOut?: boolean; attachments?: Attachment[]; inReplyTo?: string | null };
+
+// Every email to a client goes through here: one template, Gmail (same thread) or Brevo.
+async function sendToClient(s: any, conv: any, o: Outgoing): Promise<{ id: string; testMode: boolean; text: string; via: "gmail" | "brevo" }> {
+  const { html, text } = renderEmail({ paragraphs: o.paragraphs, settings: s, cta: o.cta ?? null, optOut: o.optOut });
+  const to = String(conv.contact_email);
+  if (!viaGmail(s)) {
+    const sent = await brevoSend(s, { to, subject: o.subject, text, html, replyTo: replyAddress(s, conv.email_token), inReplyTo: o.inReplyTo ?? conv.last_email_id, attachments: o.attachments });
+    return { ...sent, text, via: "brevo" };
+  }
+  const testTo = String(s.autopilot_test_email ?? "").trim().toLowerCase();
+  const testMode = EMAIL_RE.test(testTo);
+  try {
+    const gm = await gmailFor(s);
+    const sent = await gm.send({
+      to: testMode ? testTo : to,
+      subject: testMode ? `[TEST → ${to}] ${o.subject}` : o.subject,
+      html, text,
+      fromName: String(s.signer_name || s.sender_name || s.company_name || ""),
+      threadId: conv.gmail_thread_id ?? null,
+      inReplyTo: o.inReplyTo ?? conv.last_email_id ?? null,
+      attachments: o.attachments,
+    });
+    const patch = { gmail_thread_id: sent.threadId, last_gmail_msg_id: sent.id, last_email_id: sent.messageIdHeader ?? conv.last_email_id ?? null };
+    await db.from("conversations").update(patch).eq("id", conv.id);
+    Object.assign(conv, patch);
+    return { id: sent.id, testMode, text, via: "gmail" };
+  } catch (e) {
+    if (e instanceof GmailAuthError) await gmailBroken(s, e.message);
+    throw e;
+  }
+}
+
+// one line in the lead's timeline (lead_events); before there is a lead it hangs on the conversation
+async function logEvent(conv: any, kind: string, text: string, meta: any = null) {
+  await db.from("lead_events").insert({
+    lead_id: conv?.lead_id ?? null, conversation_id: conv?.id ?? null, opportunity_id: conv?.opportunity_id ?? null,
+    kind, text: String(text ?? "").slice(0, 600), meta,
+  });
+}
+
 async function emailTeam(s: any, subject: string, text: string, attachments?: Attachment[]) {
   const to = String(s.alert_emails ?? "").split(/[,;\s]+/).map((e) => e.trim()).filter((e) => EMAIL_RE.test(e));
-  if (!(await emailKey(db)) || !to.length || !EMAIL_RE.test(String(s.sender_email ?? ""))) return;
+  if (!to.length) return;
+  if (!(await emailKey(db)) || !EMAIL_RE.test(String(s.sender_email ?? ""))) {
+    // no Brevo: alerts come from the connected Gmail instead
+    if (!viaGmail(s) || s.gmail_error) return;
+    try {
+      const gm = await gmailFor(s);
+      for (const addr of to.slice(0, 5)) {
+        await gm.send({ to: addr, subject: subject.slice(0, 200), text, html: `<pre style="font-family:Arial,sans-serif;white-space:pre-wrap">${text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</pre>`, fromName: "PlinkMind Sales bot", attachments });
+      }
+      await db.from("email_log").insert({ to_email: to.join(","), subject: subject.slice(0, 200), kind: "alert", provider_id: null });
+    } catch (e) {
+      console.error("team email (gmail) failed", e);
+    }
+    return;
+  }
   try {
     const res = await fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
@@ -192,7 +291,7 @@ async function addMessage(convId: string, role: string, content: string, meta: a
   await db.from("conversations").update({ last_message_at: new Date(Date.now()).toISOString(), ...(role === "visitor" ? { unread: true } : {}) }).eq("id", convId);
 }
 
-function ctxFor(s: any, k: any, opp: any, slots: Slot[], history: any[], phoneKnown: boolean, token: string): Ctx {
+function ctxFor(s: any, k: any, opp: any, slots: Slot[], history: any[], phoneKnown: boolean, token: string, ownerFacts: string[] = []): Ctx {
   return {
     settings: s,
     offerings: k.offerings,
@@ -203,6 +302,7 @@ function ctxFor(s: any, k: any, opp: any, slots: Slot[], history: any[], phoneKn
     history,
     phoneKnown,
     bookingLink: bookingLink(token),
+    ownerFacts,
   };
 }
 
@@ -272,10 +372,11 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
     }
 
     try {
-      const sent = await brevoSend(s, { to: email, subject: mail.subject, text: mail.text, replyTo: replyAddress(s, token) });
-      await addMessage(conv.id, "bot", mail.text, { email: true, subject: mail.subject, test: sent.testMode || undefined });
-      await db.from("conversations").update({ last_email_id: sent.id || null, unread: false }).eq("id", conv.id);
+      const sent = await sendToClient(s, conv, { subject: mail.subject, paragraphs: mail.paragraphs, cta: mail.cta, optOut: true });
+      await addMessage(conv.id, "bot", sent.text, { email: true, subject: mail.subject, via: sent.via, test: sent.testMode || undefined });
+      await db.from("conversations").update({ ...(sent.via === "brevo" ? { last_email_id: sent.id || null } : {}), unread: false }).eq("id", conv.id);
       await logEmail({ to_email: email, subject: mail.subject, kind: "autopilot", step: "first", opportunity_id: opp.id, sent_by: "autopilot", provider_id: sent.id });
+      await logEvent(conv, "emailed", `First email sent: “${mail.subject}”`);
       const now = new Date(Date.now()).toISOString();
       await db.from("opportunities").update({ status: "contacted", bot_stage: "emailed", conversation_id: conv.id, sent_at: now, bot_last_at: now, followups: 0 }).eq("id", opp.id);
       out.emailed++;
@@ -291,14 +392,23 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
 }
 
 // ───────────── 2. follow-ups and silent ones ─────────────
+// Follow-up 1 after `followup_days` (default 3), then 4 and 7 days later (days 3, 7, 14).
+// 7 days after the last follow-up with no reply the opportunity goes to Waste.
+function followupGapDays(done: number, first: number, max: number): number {
+  if (done >= max) return 7;
+  return [first, 4, 7][Math.min(done, 2)] ?? 7;
+}
+
 async function followUps(s: any, k: any, budget: { left: number }, out: any) {
-  const days = Math.max(1, Number(s.followup_days ?? 3));
-  const max = Math.max(0, Number(s.max_followups ?? 1));
+  const first = Math.max(1, Number(s.followup_days ?? 3));
+  const max = Math.max(0, Math.min(3, Number(s.max_followups ?? 3)));
   const { data: opps } = await db.from("opportunities").select("*").eq("bot_stage", "emailed")
-    .lt("bot_last_at", new Date(Date.now() - days * 86400000).toISOString()).order("bot_last_at").limit(60);
+    .lt("bot_last_at", new Date(Date.now() - Math.min(first, 4) * 86400000).toISOString()).order("bot_last_at").limit(80);
 
   const dl = deadline();
   for (const opp of opps ?? []) {
+    const done = opp.followups ?? 0;
+    if (Date.now() - new Date(opp.bot_last_at).getTime() < followupGapDays(done, first, max) * 86400000) continue;
     if (!dl.enough(40000)) { out.time_limit = true; break; }
     if (await stopRequested()) { out.stopped = true; break; } // an admin pressed Pause / Stop
     const { data: conv } = await db.from("conversations").select("*").eq("id", opp.conversation_id).maybeSingle();
@@ -306,35 +416,95 @@ async function followUps(s: any, k: any, budget: { left: number }, out: any) {
       await db.from("opportunities").update({ bot_stage: "human" }).eq("id", opp.id);
       continue;
     }
-    if ((opp.followups ?? 0) >= max) {
+    if (done >= max) {
       await db.from("opportunities").update({
-        status: "waste", bot_stage: "waste", waste_reason: `No reply after ${(opp.followups ?? 0) + 1} email${opp.followups ? "s" : ""}`,
+        status: "waste", bot_stage: "waste", waste_reason: `No reply after ${done + 1} email${done ? "s" : ""}`,
       }).eq("id", opp.id);
       await db.from("conversations").update({ status: "closed", outcome: "waste" }).eq("id", conv.id);
+      await logEvent(conv, "lost", `No reply after ${done + 1} emails: closed`);
       out.wasted++;
       continue;
     }
     if (!workingHours() || budget.left <= 0) continue;
 
-    const { data: claimed } = await db.from("opportunities").update({ followups: (opp.followups ?? 0) + 1, bot_last_at: new Date(Date.now()).toISOString() })
-      .eq("id", opp.id).eq("followups", opp.followups ?? 0).eq("bot_stage", "emailed").select("id");
+    const { data: claimed } = await db.from("opportunities").update({ followups: done + 1, bot_last_at: new Date(Date.now()).toISOString() })
+      .eq("id", opp.id).eq("followups", done).eq("bot_stage", "emailed").select("id");
     if (!claimed?.length) continue;
 
     const ctx = ctxFor(s, k, opp, [], [], !!opp.contact_phone, conv.email_token);
-    const text = followupEmail(ctx);
+    const mail = followupEmail(ctx, done + 1);
     const subject = reSubject(conv.email_subject ?? opp.title);
     try {
-      const sent = await brevoSend(s, { to: conv.contact_email, subject, text, replyTo: replyAddress(s, conv.email_token), inReplyTo: conv.last_email_id });
-      await addMessage(conv.id, "bot", text, { email: true, subject, followup: true });
+      const sent = await sendToClient(s, conv, { subject, paragraphs: mail.paragraphs, cta: mail.cta, optOut: done + 1 >= max });
+      await addMessage(conv.id, "bot", sent.text, { email: true, subject, followup: done + 1, via: sent.via });
       await db.from("conversations").update({ unread: false }).eq("id", conv.id);
       await logEmail({ to_email: conv.contact_email, subject, kind: "autopilot", step: "followup", opportunity_id: opp.id, sent_by: "autopilot", provider_id: sent.id });
+      await logEvent(conv, "followup", `Follow-up ${done + 1} of ${max} sent`);
       out.followups++;
       budget.left--;
     } catch (e) {
-      await db.from("opportunities").update({ followups: opp.followups ?? 0 }).eq("id", opp.id);
+      await db.from("opportunities").update({ followups: done }).eq("id", opp.id);
       out.errors.push((e as Error).message);
       break;
     }
+  }
+}
+
+// ───────────── 3. "not now" → check back on the agreed date ─────────────
+async function laterCheckIns(s: any, k: any, budget: { left: number }, out: any) {
+  if (!workingHours()) return;
+  const { data: convs } = await db.from("conversations").select("*").eq("channel", "email").eq("status", "bot")
+    .lt("bot_state->>later_until", new Date(Date.now()).toISOString()).limit(20);
+  for (const conv of convs ?? []) {
+    if (budget.left <= 0) break;
+    const { data: opp } = conv.opportunity_id ? await db.from("opportunities").select("*").eq("id", conv.opportunity_id).maybeSingle() : { data: null };
+    const { data: blocked } = await db.from("do_not_contact").select("email").eq("email", conv.contact_email).maybeSingle();
+    const state = { ...(conv.bot_state ?? {}) };
+    delete state.later_until;
+    await db.from("conversations").update({ bot_state: state }).eq("id", conv.id); // claim: only once
+    if (blocked) continue;
+    const ctx = ctxFor(s, k, opp, [], [], !!opp?.contact_phone, conv.email_token);
+    const about = opp?.kind === "prospect" ? `${ctx.offering?.name ?? "our solutions"}` : `“${String(opp?.title ?? "your requirement").slice(0, 90)}”`;
+    const subject = reSubject(conv.email_subject ?? "Your requirement");
+    try {
+      const sent = await sendToClient(s, conv, {
+        subject,
+        paragraphs: ["Hello,", `As promised, I'm checking back about ${about}. Is now a better time for a short 15-minute call?`],
+        cta: { label: "Pick a call time", url: bookingLink(conv.email_token) },
+        optOut: true,
+      });
+      await addMessage(conv.id, "bot", sent.text, { email: true, subject, check_back: true, via: sent.via });
+      await logEmail({ to_email: conv.contact_email, subject, kind: "autopilot", step: "followup", opportunity_id: opp?.id ?? null, sent_by: "autopilot", provider_id: sent.id });
+      await logEvent(conv, "followup", "Checked back as agreed");
+      if (opp) await db.from("opportunities").update({ bot_stage: "emailed", followups: Math.max(0, Number(s.max_followups ?? 3) - 1), bot_last_at: new Date(Date.now()).toISOString() }).eq("id", opp.id);
+      budget.left--;
+      out.check_backs = (out.check_backs ?? 0) + 1;
+    } catch (e) {
+      out.errors.push((e as Error).message);
+      break;
+    }
+  }
+}
+
+// ───────────── 4. questions the team hasn't answered ─────────────
+// After 24 hours: one polite "still checking" email to the client and a second reminder to the team.
+async function ownerReminders(s: any, out: any) {
+  const { data: qs } = await db.from("owner_questions").select("*").eq("status", "open").is("reminded_at", null)
+    .lt("created_at", new Date(Date.now() - 86400000).toISOString()).limit(10);
+  for (const q of qs ?? []) {
+    const { data: conv } = await db.from("conversations").select("*").eq("id", q.conversation_id).maybeSingle();
+    await db.from("owner_questions").update({ reminded_at: new Date(Date.now()).toISOString() }).eq("id", q.id);
+    if (!conv) continue;
+    if (conv.status === "bot" && workingHours()) {
+      try {
+        const subject = reSubject(conv.email_subject ?? "Your question");
+        const sent = await sendToClient(s, conv, { subject, paragraphs: ["Hello,", "Just a quick note: I'm still confirming the details of your question with our team and will get back to you shortly. Thank you for your patience."] });
+        await addMessage(conv.id, "bot", sent.text, { email: true, subject, via: sent.via });
+      } catch (e) {
+        out.errors.push((e as Error).message);
+      }
+    }
+    await alert(s, "info", `Still waiting for your answer: ${conv.contact_email}`, `The bot asked: ${q.question}\n\nAnswer it in Conversations so the bot can reply.`, `/conversations?c=${conv.id}`, true);
   }
 }
 
@@ -350,6 +520,8 @@ async function run() {
   const budget = { left: Math.max(0, Number(s.autopilot_daily_limit ?? 20) - (await sentToday())) };
 
   await followUps(s, k, budget, out);
+  await laterCheckIns(s, k, budget, out);
+  await ownerReminders(s, out);
   if (out.working_hours) await contactNew(s, k, ai, budget, out);
   else {
     // outside working hours: still mark the ones without an email, so the team sees them
@@ -365,7 +537,7 @@ async function run() {
       "The bot will reply when they answer. See Opportunities → Bot talking.", "/opportunities");
   }
   if (out.errors.length) {
-    await alert(s, "info", "Autopilot could not send some emails", out.errors.slice(0, 3).join("\n"), "/knowledge");
+    await alert(s, "info", "Autopilot could not send some emails", out.errors.slice(0, 3).join("\n"), "/settings/knowledge");
   }
   return out;
 }
@@ -406,6 +578,10 @@ async function saveLead(conv: any, opp: any, d: Decision, stage: string, k: any)
   await db.from("conversations").update({ lead_id: data.id }).eq("id", conv.id);
   if (opp) await db.from("opportunities").update({ lead_id: data.id }).eq("id", opp.id);
   conv.lead_id = data.id;
+  // the timeline so far (emails, follow-ups) now belongs to this lead
+  await db.from("lead_events").update({ lead_id: data.id }).eq("conversation_id", conv.id).is("lead_id", null);
+  await db.from("owner_questions").update({ lead_id: data.id }).eq("conversation_id", conv.id).is("lead_id", null);
+  await logEvent(conv, "lead", "Became a lead");
   return { lead: data, created: true };
 }
 
@@ -420,29 +596,77 @@ function contactCard(lead: any, conv: any, opp: any) {
   ].filter(Boolean).join("\n");
 }
 
-// ───────────── 3. a reply arrived ─────────────
-async function handleReply(conv: any, raw: { text: string; subject: string; messageId?: string | null; from?: string | null }) {
+// ───────────── a reply arrived ─────────────
+const INTENT_LABEL: Record<string, string> = {
+  book: "Picked a call time", interested: "Interested", question: "Asked a question", ask_owner: "Asked something the bot must check with you",
+  later: "Not now — check back later", not_interested: "Not interested", unsubscribe: "Asked not to be contacted",
+  auto_reply: "Automatic reply", bounce: "Email bounced", other: "Unclear reply",
+};
+
+// a time the client proposed: Mon–Sat, 9:30–18:30 India time, ≥ 2 h ahead, within 30 days, nobody booked then
+async function freeTime(iso: string): Promise<Slot | null> {
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts) || ts < Date.now() + 2 * 3600000 || ts > Date.now() + 30 * 86400000) return null;
+  if (!workingHours(ts) || !workingHours(ts + 30 * 60000)) return null;
+  const { data: clash } = await db.from("calls").select("id").eq("status", "scheduled")
+    .gte("scheduled_at", new Date(ts - 29 * 60000).toISOString()).lte("scheduled_at", new Date(ts + 29 * 60000).toISOString()).limit(1);
+  return clash?.length ? null : { iso: new Date(ts).toISOString(), label: fmtIST(ts) };
+}
+
+async function ownerFactsFor(convId: string): Promise<string[]> {
+  const { data } = await db.from("owner_questions").select("question, answer").eq("conversation_id", convId).eq("status", "answered").order("answered_at");
+  return (data ?? []).map((q: any) => `Question: ${q.question} — Our answer: ${q.answer}`);
+}
+
+async function handleReply(conv: any, raw: { text: string; subject: string; messageId?: string | null; from?: string | null; externalId?: string | null }) {
   const s = await getSettings();
   const k = await loadKnowledge();
   const { data: opp } = conv.opportunity_id ? await db.from("opportunities").select("*").eq("id", conv.opportunity_id).maybeSingle() : { data: null };
   const text = newPartOfReply(raw.text) || String(raw.text ?? "").trim().slice(0, 4000);
   if (!text) return { ignored: "empty" };
 
-  await addMessage(conv.id, "visitor", text, { email: true, subject: raw.subject || undefined });
-  if (raw.messageId) await db.from("conversations").update({ last_email_id: raw.messageId }).eq("id", conv.id);
-  const link = `/inbox?c=${conv.id}`;
+  // save the client's message once: a Gmail message carries its id, so a second check can't answer it twice
+  const { error: dup } = await db.from("messages").insert({
+    conversation_id: conv.id, role: "visitor", content: text, meta: { email: true, subject: raw.subject || undefined }, external_id: raw.externalId ?? null,
+  });
+  if (dup) {
+    if ((dup as any).code === "23505") return { ignored: "already processed" };
+    throw dup;
+  }
+  await db.from("conversations").update({
+    last_message_at: new Date(Date.now()).toISOString(), unread: true, ...(raw.messageId ? { last_email_id: raw.messageId } : {}),
+  }).eq("id", conv.id);
+  if (raw.messageId) conv.last_email_id = raw.messageId;
+  const link = `/conversations?c=${conv.id}`;
   const who = conv.contact_email;
+  await logEvent(conv, "replied", `Client: ${text.replace(/\s+/g, " ").slice(0, 280)}`);
 
-  // the team is handling it → just tell them
+  // a late reply to a thread the bot had closed for silence: the client is back, the bot picks it up again
+  // (not when they asked to be left alone: then only the team is told)
+  if (conv.status === "closed") {
+    const { data: blocked } = await db.from("do_not_contact").select("email").eq("email", who).maybeSingle();
+    if (!blocked) {
+      await db.from("conversations").update({ status: "bot", outcome: null }).eq("id", conv.id);
+      conv.status = "bot";
+      if (opp && opp.status === "waste") {
+        await db.from("opportunities").update({ status: "contacted", bot_stage: "talking", waste_reason: null }).eq("id", opp.id);
+        opp.status = "contacted";
+      }
+      await logEvent(conv, "replied", "Replied after the conversation was closed: reopened");
+    }
+  }
+
+  // the team took over this conversation → just tell them
   if (conv.status !== "bot") {
-    if (opp && opp.bot_stage === "emailed") await db.from("opportunities").update({ bot_stage: "human" }).eq("id", opp.id);
+    if (opp && ["emailed", "later"].includes(opp.bot_stage)) await db.from("opportunities").update({ bot_stage: "human" }).eq("id", opp.id);
     await alert(s, "info", `New email reply from ${who}`, text.slice(0, 300), link, true);
     return { handled_by: "team" };
   }
-  // someone other than the address we wrote to → the team checks it
+  // Brevo replies are matched by address; someone else writing in → the bot checks with the team first.
+  // (Gmail replies are matched by their thread, so a colleague answering in the thread is fine.)
   const testTo = String(s.autopilot_test_email ?? "").trim().toLowerCase();
   const from = String(raw.from ?? "").toLowerCase();
-  const knownSender = !from || from === who || from === testTo || from.split("@")[1] === String(who).split("@")[1];
+  const knownSender = !!raw.externalId || !from || from === who || from === testTo || from.split("@")[1] === String(who).split("@")[1];
 
   const { data: hist } = await db.from("messages").select("role, content").eq("conversation_id", conv.id).order("created_at");
   const history = (hist ?? []).slice(0, -1);
@@ -451,9 +675,8 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
   // offered times still valid? otherwise fresh ones
   const fresh = await upcomingSlots(s);
   const offered: Slot[] = (conv.bot_state?.slots ?? []).filter((x: Slot) => new Date(x.iso).getTime() > Date.now() + 3600000);
-  const slots = offered.length ? offered : fresh;
   const { data: lead0 } = conv.lead_id ? await db.from("leads").select("phone").eq("id", conv.lead_id).maybeSingle() : { data: null };
-  const ctx = ctxFor(s, k, opp, slots, history, !!(lead0?.phone || opp?.contact_phone), conv.email_token);
+  const ctx = ctxFor(s, k, opp, offered.length ? offered : fresh, history, !!(lead0?.phone || opp?.contact_phone), conv.email_token, await ownerFactsFor(conv.id));
 
   let aiRaw: any = null;
   let aiError = "";
@@ -467,24 +690,46 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
     }
   }
   const d = decide(text, raw.subject ?? "", ctx, aiRaw);
-  if (!knownSender && !["bounce", "auto_reply"].includes(d.intent)) d.intent = "human";
-  if (botTurns >= 6 && !["bounce", "auto_reply", "unsubscribe", "not_interested", "book"].includes(d.intent)) d.intent = "human";
+  const toOwner = (why: string) => {
+    d.intent = "ask_owner";
+    d.reply = holdingReply(ctx);
+    d.summary = `${why}${d.summary ? ` — ${d.summary}` : ""}`;
+  };
+  if (!knownSender && !["bounce", "auto_reply"].includes(d.intent)) toOwner(`The reply came from ${from}, not ${who}`);
+  // a long back-and-forth without progress: the team has a look (the bot still answers)
+  if (botTurns >= 10 && ["question", "other", "interested"].includes(d.intent)) toOwner("Long conversation without a call booked");
+
+  // the client proposed their own time: book it when it's free, else offer the nearest free times
+  if (d.intent === "interested" && d.requestedIso) {
+    const own = await freeTime(d.requestedIso);
+    if (own) {
+      ctx.slots = [own, ...ctx.slots.filter((x) => x.iso !== own.iso)].slice(0, 3);
+      d.intent = "book";
+      d.slotIndex = 0;
+      d.reply = ruleReply("book", ctx, { slot: own, phone: d.phone });
+    } else if (ctx.slots.length) {
+      d.reply = `Thank you! Unfortunately ${fmtIST(new Date(d.requestedIso).getTime())} doesn't work on our side. Could one of these times work instead (India time)? Just reply with 1, 2 or 3:\n\n${slotList(ctx.slots)}`;
+      d.requestedTime = null;
+    }
+  }
 
   const closeAsWaste = async (reason: string, block: boolean) => {
     if (block && who) await db.from("do_not_contact").upsert({ email: who, reason: reason.slice(0, 300) });
     if (opp) await db.from("opportunities").update({ status: "waste", bot_stage: "waste", waste_reason: reason.slice(0, 300) }).eq("id", opp.id);
     await db.from("conversations").update({ status: "closed", outcome: "waste" }).eq("id", conv.id);
-    if (conv.lead_id) await db.from("leads").update({ stage: "lost" }).eq("id", conv.lead_id).neq("stage", "won");
+    if (conv.lead_id) await db.from("leads").update({ stage: "lost", close_reason: reason.slice(0, 300) }).eq("id", conv.lead_id).neq("stage", "won");
+    await logEvent(conv, "lost", reason);
   };
   const send = async (reply: string, attachments?: Attachment[]) => {
     if (!reply) return;
     const subject = reSubject(raw.subject || conv.email_subject || "Your requirement");
-    const sent = await brevoSend(s, { to: who, subject, text: reply, replyTo: replyAddress(s, conv.email_token), inReplyTo: raw.messageId ?? conv.last_email_id, attachments });
-    await addMessage(conv.id, "bot", reply, { email: true, subject, by: d.by });
-    await db.from("conversations").update({ unread: d.intent === "human" }).eq("id", conv.id);
+    const sent = await sendToClient(s, conv, { subject, paragraphs: toParagraphs(reply), attachments, inReplyTo: raw.messageId ?? conv.last_email_id });
+    await addMessage(conv.id, "bot", reply, { email: true, subject, by: d.by, intent: d.intent, via: sent.via });
+    await db.from("conversations").update({ unread: d.intent === "ask_owner" }).eq("id", conv.id);
     await logEmail({ to_email: who, subject, kind: "autopilot", step: "reply", opportunity_id: opp?.id ?? null, sent_by: "autopilot", provider_id: sent.id });
   };
   const setOpp = (patch: any) => (opp ? db.from("opportunities").update({ bot_last_at: new Date(Date.now()).toISOString(), ...patch }).eq("id", opp.id) : Promise.resolve());
+  const understood = () => logEvent(conv, "understood", `${INTENT_LABEL[d.intent] ?? d.intent}${d.summary ? `: ${d.summary}` : ""}`, { intent: d.intent, by: d.by });
 
   switch (d.intent) {
     case "auto_reply":
@@ -496,12 +741,13 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
       await closeAsWaste("Asked not to be contacted", true);
       return { intent: d.intent };
     case "not_interested":
+      await understood();
       await send(d.reply);
       await closeAsWaste(`Not interested${d.summary ? `: ${d.summary}` : ""}`, true);
-      await alert(s, "info", `Not interested: ${who}`, `${opp?.title ?? ""}\nMoved to Waste.`, "/opportunities");
+      await alert(s, "info", `Not interested: ${who}`, `${opp?.title ?? ""}\nMoved to Waste.`, link);
       return { intent: d.intent };
     case "book": {
-      const slot = slots[d.slotIndex ?? -1];
+      const slot = ctx.slots[d.slotIndex ?? -1];
       const { data: clash } = slot ? await db.from("calls").select("id").eq("status", "scheduled").eq("scheduled_at", slot.iso).limit(1) : { data: [1] };
       if (!slot || clash?.length) {
         // that time was just taken → offer fresh times
@@ -510,6 +756,7 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
         d.reply = `Sorry, that time was just booked. ${ruleReply("interested", ctx, { phone: d.phone })}`;
         break;
       }
+      await understood();
       const { lead } = await saveLead(conv, opp, d, "demo_booked", k);
       const off = k.offerings.find((o: any) => o.id === opp?.offering_id);
       const topic = [off?.name, opp?.title].filter(Boolean).join(" · ").slice(0, 300) || null;
@@ -524,55 +771,187 @@ async function handleReply(conv: any, raw: { text: string; subject: string; mess
         uid: `${conv.id}-${slot.iso}`, startIso: slot.iso, minutes: 30,
         title: `${s.company_name || "our company"} × ${lead.organization || lead.name || "call"}`,
         description: `Call about: ${topic ?? "your requirement"}${lead.phone ? `\nPhone: ${lead.phone}` : ""}`,
-        url: meet, organizer: String(s.sender_email), attendee: who, company: s.company_name,
+        url: meet, organizer: String(viaGmail(s) ? s.gmail_address || s.sender_email : s.sender_email), attendee: who, company: s.company_name,
       });
       const invite = [{ name: "invite.ics", content: b64(ics) }];
-      const sig = d.reply.lastIndexOf("\nRegards");
-      const linkLine = meet ? `\nVideo call link (or we'll phone you): ${meet}\nA calendar invite is attached.\n` : "\nA calendar invite is attached.\n";
-      const reply = sig > 0 ? `${d.reply.slice(0, sig)}${linkLine}${d.reply.slice(sig)}` : `${d.reply}\n${linkLine}`;
-      await send(reply, invite);
+      const linkLine = meet ? `Video call link (or we'll phone you): ${meet}\nA calendar invite is attached.` : "A calendar invite is attached.";
+      await send(`${d.reply}\n\n${linkLine}`, invite);
       await setOpp({ bot_stage: "lead" });
-      // deal done: the team handles it from here
-      await db.from("conversations").update({ status: "human", outcome: "lead", bot_state: { slots: [] } }).eq("id", conv.id);
+      // the bot stays on the conversation (moving the time, questions before the call)
+      await db.from("conversations").update({ outcome: "lead", bot_state: { slots: [] } }).eq("id", conv.id);
+      await logEvent(conv, "booked", `Call booked for ${slot.label} (India time)`, { call_id: callRow?.id ?? null });
       await alert(s, "call_booked", `🎯 Bot booked a call: ${lead.name || lead.organization || who}`,
         `When: ${slot.label} (India time)${meet ? `\nVideo link: ${meet}` : ""}\n${contactCard(lead, conv, opp)}`, "/calls", true, invite);
       return { intent: "book", lead_id: lead.id };
     }
   }
 
-  if (d.intent === "interested") {
-    const { lead, created } = await saveLead(conv, opp, d, "qualified", k);
-    if (d.requestedTime) {
-      await db.from("calls").insert({
-        lead_id: lead.id, conversation_id: conv.id, name: lead.name, phone: lead.phone, email: who, organization: lead.organization,
-        topic: opp?.title?.slice(0, 300) ?? null, scheduled_at: null, requested_time: d.requestedTime, status: "requested", booked_via: "autopilot",
-      });
-    }
+  await understood();
+
+  if (d.intent === "later") {
+    const until = d.requestedIso && new Date(d.requestedIso).getTime() > Date.now() + 86400000
+      ? d.requestedIso
+      : new Date(Date.now() + Math.max(7, Number(s.later_days ?? 30)) * 86400000).toISOString();
+    const { lead } = await saveLead(conv, opp, d, "qualified", k);
+    await db.from("leads").update({ next_step: `Bot checks back${d.requestedTime ? `: ${d.requestedTime}` : ""}`, next_step_at: until, next_step_alerted: false }).eq("id", lead.id);
     await send(d.reply);
-    await setOpp({ bot_stage: "lead" });
-    await db.from("conversations").update({ outcome: "lead", bot_state: { slots: ctx.slots }, ...(d.requestedTime ? { status: "human" } : {}) }).eq("id", conv.id);
-    if (created || d.requestedTime) {
-      await alert(s, "call_booked",
-        d.requestedTime ? `📞 Call requested by ${lead.name || lead.organization || who}` : `🔥 Interested lead: ${lead.name || lead.organization || who}`,
-        `${d.requestedTime ? `Asked for: ${d.requestedTime} — set the time in Calls\n` : "The bot offered call times.\n"}${contactCard(lead, conv, opp)}`,
-        d.requestedTime ? "/calls" : link, true);
-    }
+    await setOpp({ bot_stage: "later" });
+    await db.from("conversations").update({ outcome: "lead", bot_state: { ...(conv.bot_state ?? {}), slots: [], later_until: until } }).eq("id", conv.id);
+    await logEvent(conv, "later", `Bot will check back on ${fmtIST(new Date(until).getTime())}`);
+    return { intent: d.intent, lead_id: lead.id, check_back: until };
+  }
+
+  if (d.intent === "ask_owner") {
+    const { lead } = await saveLead(conv, opp, d, "qualified", k);
+    await send(d.reply);
+    const question = (d.summary || text).replace(/\s+/g, " ").trim().slice(0, 1000);
+    await db.from("owner_questions").insert({ conversation_id: conv.id, lead_id: lead.id, question });
+    await setOpp({ bot_stage: "waiting_owner" });
+    await db.from("conversations").update({ outcome: "lead", unread: true, bot_state: { ...(conv.bot_state ?? {}), slots: ctx.slots } }).eq("id", conv.id);
+    await logEvent(conv, "asked_owner", `Bot asked the team: ${question}`);
+    await alert(s, "info", `🙋 The bot needs your answer: ${lead.name || lead.organization || who}`,
+      `Client wrote: ${text.slice(0, 400)}\n\nWhat the bot needs: ${question}\n\nThe client got a holding reply. Answer in Conversations and the bot replies for you.${aiError ? `\n\n(AI: ${aiError})` : ""}`, link, true);
     return { intent: d.intent, lead_id: lead.id, by: d.by, ai_error: aiError || undefined };
   }
 
-  if (d.intent === "question") {
-    await send(d.reply);
-    await setOpp({ bot_stage: "talking" });
-    await db.from("conversations").update({ bot_state: { slots: ctx.slots } }).eq("id", conv.id);
-    return { intent: d.intent, by: d.by };
+  // interested / question: every real reply is a lead
+  const { lead, created } = await saveLead(conv, opp, d, "qualified", k);
+  if (d.intent === "interested" && d.requestedTime && !d.requestedIso) {
+    await db.from("calls").insert({
+      lead_id: lead.id, conversation_id: conv.id, name: lead.name, phone: lead.phone, email: who, organization: lead.organization,
+      topic: opp?.title?.slice(0, 300) ?? null, scheduled_at: null, requested_time: d.requestedTime, status: "requested", booked_via: "autopilot",
+    });
   }
-
-  // human / other → holding reply, the team takes over
   await send(d.reply);
-  await setOpp({ bot_stage: "human" });
-  await db.from("conversations").update({ status: "human", outcome: "human" }).eq("id", conv.id);
-  await alert(s, "info", `Bot needs you: ${who} replied`, `${text.slice(0, 400)}${aiError ? `\n\n(AI: ${aiError})` : ""}`, link, true);
-  return { intent: "human", by: d.by, ai_error: aiError || undefined };
+  await setOpp({ bot_stage: d.intent === "question" ? "talking" : "lead" });
+  await db.from("conversations").update({ outcome: "lead", bot_state: { ...(conv.bot_state ?? {}), slots: ctx.slots } }).eq("id", conv.id);
+  if (created || (d.intent === "interested" && d.requestedTime && !d.requestedIso)) {
+    await alert(s, "call_booked",
+      d.requestedTime ? `📞 Call requested by ${lead.name || lead.organization || who}` : `🔥 New lead from the bot: ${lead.name || lead.organization || who}`,
+      `${d.requestedTime ? `Asked for: ${d.requestedTime} — the bot will confirm; you can also set the time in Calls\n` : `${INTENT_LABEL[d.intent]}. The bot is handling the conversation.\n`}${contactCard(lead, conv, opp)}`,
+      link, true);
+  }
+  return { intent: d.intent, lead_id: lead.id, by: d.by, ai_error: aiError || undefined };
+}
+
+// ───────────── the team answers the bot's question ─────────────
+async function ownerAnswer(body: any, user: string) {
+  const answer = String(body.answer ?? "").trim().slice(0, 4000);
+  if (!answer) return { error: "Write the answer first." };
+  const { data: q } = await db.from("owner_questions").select("*").eq("id", body.question_id).maybeSingle();
+  if (!q) return { error: "Question not found." };
+  if (q.status !== "open") return { error: "This question was already answered." };
+  const { data: conv } = await db.from("conversations").select("*").eq("id", q.conversation_id).maybeSingle();
+  if (!conv) return { error: "Conversation not found." };
+  const s = await getSettings();
+  const problem = await configProblem(s);
+  if (problem) return { error: problem };
+  const { data: blocked } = await db.from("do_not_contact").select("email").eq("email", conv.contact_email).maybeSingle();
+  if (blocked) return { error: `${conv.contact_email} asked not to be contacted.` };
+
+  // claim it, so two clicks never send twice
+  const { data: claimed } = await db.from("owner_questions").update({ status: "answered", answer, answered_at: new Date(Date.now()).toISOString(), answered_by: user })
+    .eq("id", q.id).eq("status", "open").select("id");
+  if (!claimed?.length) return { error: "This question was already answered." };
+
+  const k = await loadKnowledge();
+  const { data: opp } = conv.opportunity_id ? await db.from("opportunities").select("*").eq("id", conv.opportunity_id).maybeSingle() : { data: null };
+  const { data: hist } = await db.from("messages").select("role, content").eq("conversation_id", conv.id).order("created_at");
+  const ctx = ctxFor(s, k, opp, [], hist ?? [], false, conv.email_token, await ownerFactsFor(conv.id));
+
+  // the bot writes the reply from the team's answer; the team's own words if the AI can't do it safely
+  let reply = "";
+  let by = "team words";
+  const ai = await loadAIConfig(db).catch(() => null);
+  if (ai) {
+    try {
+      const out = String(await aiChat(ai, ownerAnswerPrompt(ctx, q.question, answer), { maxTokens: 500, timeoutMs: 40000 }) ?? "").trim();
+      if (safeAiReply(out, ctx)) { reply = out; by = "ai"; }
+    } catch (e) {
+      console.error("owner answer AI", e);
+    }
+  }
+  if (!reply) reply = answer;
+
+  const subject = reSubject(conv.email_subject ?? "Your question");
+  try {
+    const sent = await sendToClient(s, conv, { subject, paragraphs: toParagraphs(reply) });
+    await addMessage(conv.id, "bot", reply, { email: true, subject, owner_answer: true, by, answered_by: user, via: sent.via });
+    await db.from("conversations").update({ unread: false }).eq("id", conv.id);
+    await logEmail({ to_email: conv.contact_email, subject, kind: "autopilot", step: "reply", opportunity_id: conv.opportunity_id, sent_by: user, provider_id: sent.id });
+  } catch (e) {
+    await db.from("owner_questions").update({ status: "open", answer: null, answered_at: null, answered_by: null }).eq("id", q.id);
+    return { error: (e as Error).message };
+  }
+  if (opp?.bot_stage === "waiting_owner") await db.from("opportunities").update({ bot_stage: "talking", bot_last_at: new Date(Date.now()).toISOString() }).eq("id", opp.id);
+  await logEvent(conv, "owner_answered", `${user} answered: ${answer.slice(0, 300)}`);
+  await db.from("alerts").update({ read: true }).eq("link", `/conversations?c=${conv.id}`).eq("read", false).then(() => {}, () => {});
+  return { ok: true, sent: reply, by };
+}
+
+// ───────────── read new Gmail replies (every 3 minutes) ─────────────
+async function checkReplies() {
+  const s = await getSettings();
+  if (!viaGmail(s)) return { skipped: "Emails are sent through Brevo, not Gmail." };
+  if (s.gmail_error) return { skipped: `Gmail needs to be connected again: ${s.gmail_error}` };
+  let gm: Gmail;
+  try {
+    gm = await gmailFor(s);
+  } catch (e) {
+    return { skipped: (e as Error).message };
+  }
+  const out: any = { seen: 0, replies: 0, results: [] as any[] };
+  try {
+    let ids: string[] = [];
+    let nextHistory: string | null = null;
+    if (s.gmail_history_id) {
+      const h = await gm.history(String(s.gmail_history_id));
+      if (h.expired) ids = await gm.recent("in:inbox newer_than:3d");
+      else { ids = h.ids; nextHistory = h.historyId; }
+    } else {
+      ids = await gm.recent("in:inbox newer_than:3d");
+    }
+    if (!nextHistory) nextHistory = (await gm.profile()).historyId;
+
+    const dl = deadline();
+    const me = (gm.address || String(s.gmail_address ?? "")).toLowerCase();
+    const msgs: any[] = [];
+    for (const id of ids.slice(0, 60)) {
+      if (!dl.enough(30000)) break;
+      const { data: seen } = await db.from("messages").select("id").eq("external_id", id).limit(1);
+      if (seen?.length) continue;
+      const m = await gm.getMessage(id).catch(() => null);
+      if (!m || (m.labelIds ?? []).includes("SENT") || (m.labelIds ?? []).includes("DRAFT")) continue;
+      if (plainAddress(headerOf(m.payload, "From")) === me) continue;
+      msgs.push(m);
+    }
+    msgs.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0)); // oldest first
+    out.seen = msgs.length;
+
+    for (const m of msgs) {
+      if (!dl.enough(25000)) { out.time_limit = true; nextHistory = null; break; } // read the rest next time
+      const { data: conv } = await db.from("conversations").select("*").eq("channel", "email").eq("gmail_thread_id", m.threadId).maybeSingle();
+      if (!conv) continue; // not a thread the bot started
+      try {
+        const r = await handleReply(conv, {
+          text: messageText(m.payload), subject: headerOf(m.payload, "Subject"),
+          messageId: headerOf(m.payload, "Message-ID") || null, from: plainAddress(headerOf(m.payload, "From")), externalId: m.id,
+        });
+        await gm.markHandled(m.id);
+        out.replies++;
+        out.results.push({ conversation: conv.id, ...r });
+      } catch (e) {
+        console.error("reply", e);
+        await alert(s, "info", `Reply from ${conv.contact_email} needs you`, `The bot hit a problem: ${(e as Error).message}`, `/conversations?c=${conv.id}`, true);
+        out.results.push({ conversation: conv.id, error: (e as Error).message });
+      }
+    }
+    await db.from("bot_settings").update({ ...(nextHistory ? { gmail_history_id: nextHistory } : {}), gmail_checked_at: new Date(Date.now()).toISOString() }).eq("id", 1);
+  } catch (e) {
+    if (e instanceof GmailAuthError) await gmailBroken(s, e.message);
+    return { error: (e as Error).message, ...out };
+  }
+  return out;
 }
 
 // ───────────── Brevo inbound webhook ─────────────
@@ -637,11 +1016,130 @@ async function teamSend(body: any, user: string) {
   const { data: blocked } = await db.from("do_not_contact").select("email").eq("email", conv.contact_email).maybeSingle();
   if (blocked) return { error: `${conv.contact_email} asked not to be contacted.` };
   const subject = reSubject(conv.email_subject ?? "Your requirement");
-  const sent = await brevoSend(s, { to: conv.contact_email, subject, text, replyTo: replyAddress(s, conv.email_token), inReplyTo: conv.last_email_id });
-  await db.from("messages").insert({ conversation_id: conv.id, role: "agent", content: text, meta: { email: true, subject, by: user } });
+  const sent = await sendToClient(s, conv, { subject, paragraphs: toParagraphs(text) });
+  await db.from("messages").insert({ conversation_id: conv.id, role: "agent", content: text, meta: { email: true, subject, by: user, via: sent.via } });
+  await logEvent(conv, "team", `${user} wrote to the client`);
   await db.from("conversations").update({ status: "human", unread: false, last_message_at: new Date(Date.now()).toISOString() }).eq("id", conv.id);
   await logEmail({ to_email: conv.contact_email, subject, kind: "autopilot", step: "manual", opportunity_id: conv.opportunity_id, sent_by: user, provider_id: sent.id });
   return { ok: true, test_mode: sent.testMode };
+}
+
+// ───────────── "Write email" on Opportunities: the team writes the first email, the bot handles the replies ─────────────
+async function manualSend(body: any, user: string) {
+  const to = String(body.to ?? "").trim().toLowerCase();
+  const subject = String(body.subject ?? "").trim().slice(0, 200);
+  const text = String(body.body ?? "").trim().slice(0, 8000);
+  if (!EMAIL_RE.test(to)) return { error: "Enter a valid email address." };
+  if (!subject || !text) return { error: "Write a subject and a message." };
+  const { data: opp } = await db.from("opportunities").select("*").eq("id", body.opportunity_id).maybeSingle();
+  if (!opp) return { error: "Opportunity not found." };
+  const s = await getSettings();
+  const problem = await configProblem(s);
+  if (problem) return { error: problem };
+  const { data: blocked } = await db.from("do_not_contact").select("email").eq("email", to).maybeSingle();
+  if (blocked) return { error: `${to} asked not to be contacted.` };
+  const { count } = await db.from("email_log").select("id", { count: "exact", head: true }).eq("kind", "opportunity").gte("created_at", istMidnightIso());
+  if ((count ?? 0) >= Number(s.daily_email_limit ?? 100)) return { error: "Today's email limit is reached (Bot knowledge → Email)." };
+
+  // one conversation per address: write into the existing thread when there is one
+  let { data: conv } = await db.from("conversations").select("*").eq("channel", "email").eq("contact_email", to)
+    .neq("status", "closed").order("last_message_at", { ascending: false }).limit(1).maybeSingle();
+  if (!conv) {
+    const token = token16();
+    const { data, error } = await db.from("conversations").insert({
+      visitor_id: `email-${token}`, channel: "email", status: "bot", opportunity_id: opp.id, contact_email: to, email_token: token,
+      email_subject: subject, page_url: opp.url, unread: false, lead_id: opp.lead_id ?? null, bot_state: {},
+    }).select().single();
+    if (error) return { error: error.message };
+    conv = data;
+  }
+  const sent = await sendToClient(s, conv, { subject: conv.gmail_thread_id ? reSubject(conv.email_subject ?? subject) : subject, paragraphs: toParagraphs(text), optOut: true });
+  await db.from("messages").insert({ conversation_id: conv.id, role: "agent", content: sent.text, meta: { email: true, subject, by: user, via: sent.via } });
+  await db.from("conversations").update({ status: "bot", unread: false, last_message_at: new Date(Date.now()).toISOString(), ...(sent.via === "brevo" ? { last_email_id: sent.id || null } : {}) }).eq("id", conv.id);
+  const now = new Date(Date.now()).toISOString();
+  await db.from("opportunities").update({
+    status: "contacted", bot_stage: "emailed", conversation_id: conv.id, sent_at: now, bot_last_at: now, followups: 0,
+    ...(opp.contact_email ? {} : { contact_email: to }),
+  }).eq("id", opp.id);
+  await logEmail({ to_email: to, subject, kind: "opportunity", step: "manual", opportunity_id: opp.id, sent_by: user, provider_id: sent.id });
+  await logEvent(conv, "emailed", `${user} sent the first email: “${subject}”`);
+  return { ok: true, conversation_id: conv.id, test_mode: sent.testMode };
+}
+
+// ───────────── Connect Gmail ─────────────
+const gmailRedirect = () => `${SUPABASE_URL}/functions/v1/autopilot/gmail_callback`;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+async function readSecret(name: string): Promise<string> {
+  const { data } = await db.from("app_secrets").select("secret").eq("name", name).maybeSingle();
+  return String(data?.secret ?? "").trim();
+}
+const putSecret = (name: string, secret: string) => db.from("app_secrets").upsert({ name, secret, updated_at: new Date(Date.now()).toISOString() });
+
+async function gmailStatus() {
+  const s = await getSettings();
+  const [id, secret, refresh] = await Promise.all([readSecret("google_client_id"), readSecret("google_client_secret"), readSecret("gmail_refresh_token")]);
+  return {
+    has_client: !!(id && secret), client_id: id ? `${id.slice(0, 12)}…` : null, connected: !!refresh, email_via: s.email_via ?? "brevo",
+    address: s.gmail_address ?? null, error: s.gmail_error ?? null, checked_at: s.gmail_checked_at ?? null, redirect_uri: gmailRedirect(),
+  };
+}
+
+async function gmailSaveClient(body: any) {
+  const id = String(body.client_id ?? "").trim();
+  const secret = String(body.client_secret ?? "").trim();
+  if (!/\.apps\.googleusercontent\.com$/.test(id)) return { error: "The Client ID ends with .apps.googleusercontent.com (Google Cloud → APIs & Services → Credentials)." };
+  if (secret.length < 10) return { error: "Paste the Client secret too." };
+  await putSecret("google_client_id", id);
+  await putSecret("google_client_secret", secret);
+  return { ok: true };
+}
+
+async function gmailAuthUrl(member: TeamUser) {
+  const id = await readSecret("google_client_id");
+  if (!id) return { error: "Save the Google Client ID and secret first." };
+  if (!CRON_SECRET) return { error: "Add the CRON_SECRET secret in Supabase first." };
+  if (!SITE_URL) return { error: "Add the SITE_URL secret in Supabase first." };
+  const state = `${member.org_id}.${await webhookKey(CRON_SECRET, `gmail:${member.org_id}`)}`;
+  return { url: authUrl(id, gmailRedirect(), state), redirect_uri: gmailRedirect() };
+}
+
+// Google sends the owner back here (no login): the signed "state" says which organisation
+async function gmailCallback(url: URL): Promise<Response> {
+  const back = (q: string) => new Response(null, { status: 302, headers: { Location: `${SITE_URL}/settings/knowledge?${q}#email` } });
+  const fail = (m: string) => back(`gmail_error=${encodeURIComponent(m.slice(0, 200))}`);
+  if (url.searchParams.get("error")) return fail(`Google: ${url.searchParams.get("error")}`);
+  const code = url.searchParams.get("code") ?? "";
+  const [org, key] = String(url.searchParams.get("state") ?? "").split(".");
+  if (!code || !UUID_RE.test(org ?? "") || !(await validWebhookKey(key ?? "", CRON_SECRET, `gmail:${org}`))) return fail("This link is not valid. Press Connect Gmail again.");
+  try {
+    return await runAsOrg(org, async () => {
+      const [id, secret] = await Promise.all([readSecret("google_client_id"), readSecret("google_client_secret")]);
+      if (!id || !secret) return fail("Save the Google Client ID and secret first.");
+      const tok = await exchangeCode(code, id, secret, gmailRedirect());
+      await putSecret("gmail_refresh_token", tok.refresh_token);
+      gmailCache = null;
+      const gm = await gmailClient(db);
+      const p = await gm!.profile();
+      await db.from("bot_settings").update({ email_via: "gmail", gmail_address: p.emailAddress, gmail_history_id: p.historyId, gmail_error: null }).eq("id", 1);
+      return back(`gmail=connected&address=${encodeURIComponent(p.emailAddress)}`);
+    });
+  } catch (e) {
+    console.error("gmail callback", e);
+    return fail((e as Error).message);
+  }
+}
+
+async function gmailTest(member: TeamUser) {
+  const s = await getSettings();
+  if (!viaGmail(s)) return { error: "Connect Gmail first." };
+  const gm = await gmailFor(s);
+  const { html, text } = renderEmail({
+    paragraphs: ["Hello,", "This is a test from your PlinkMind Sales bot. This is how your emails to clients will look.", "When a client replies to an email the bot sent, the bot reads it within a few minutes and answers."],
+    settings: s, cta: { label: "Pick a call time", url: `${SITE_URL}/chat` }, optOut: true,
+  });
+  await gm.send({ to: member.email, subject: "Test: how your bot's emails look", html, text, fromName: String(s.signer_name || s.sender_name || s.company_name || "") });
+  return { ok: true, to: member.email };
 }
 
 async function testAI() {
@@ -789,10 +1287,14 @@ async function logEmail(row: Record<string, any>) {
 }
 
 // changes to setup that only an admin may make
-const ADMIN_ACTIONS = new Set(["save_ai_key", "save_secret", "connect_tracking", "connect_replies", "test_calendar"]);
+const ADMIN_ACTIONS = new Set(["save_ai_key", "save_secret", "connect_tracking", "connect_replies", "test_calendar", "gmail_save_client", "gmail_auth_url", "gmail_disconnect"]);
 
 Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method === "GET") {
+    const url = new URL(req.url);
+    if (url.pathname.endsWith("/gmail_callback")) return await gmailCallback(url);
+  }
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
     const q = new URL(req.url).searchParams;
@@ -823,6 +1325,8 @@ Deno.serve(withCors(async (req) => {
       // a schedule call without an organisation = every organisation, one after the other
       if (body?.action === "run") return json(await runForOrgs(plain, body.org_id, () => run()));
       if (body?.action === "score_leads") return json(await runForOrgs(plain, body.org_id, () => scoreLeads(null)));
+      // read new Gmail replies of every organisation that sends through Gmail
+      if (body?.action === "check_replies") return json(await runForOrgs(plain, body.org_id, () => checkReplies()));
       return json({ error: "unknown action" }, 400);
     }
 
@@ -942,6 +1446,34 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
       case "connect_replies": {
         const r = await connectReplies();
         return json(r, "error" in r ? 400 : 200);
+      }
+      case "check_replies":
+        return json(await checkReplies());
+      case "owner_answer": {
+        const r = await ownerAnswer(body, user);
+        return json(r, "error" in r ? 400 : 200);
+      }
+      case "manual_send": {
+        const r = await manualSend(body, user);
+        return json(r, "error" in r ? 400 : 200);
+      }
+      case "gmail_status":
+        return json(await gmailStatus());
+      case "gmail_save_client": {
+        const r = await gmailSaveClient(body);
+        return json(r, "error" in r ? 400 : 200);
+      }
+      case "gmail_auth_url": {
+        const r = await gmailAuthUrl(member);
+        return json(r, "error" in r ? 400 : 200);
+      }
+      case "gmail_disconnect":
+        await db.from("app_secrets").delete().eq("name", "gmail_refresh_token");
+        await db.from("bot_settings").update({ email_via: "brevo", gmail_error: null }).eq("id", 1);
+        gmailCache = null;
+        return json({ ok: true });
+      case "gmail_test": {
+        try { return json(await gmailTest(member)); } catch (e) { return json({ error: (e as Error).message }, 400); }
       }
     }
     return json({ error: "unknown action" }, 400);

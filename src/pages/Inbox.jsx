@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Bot, UserRound, Send, Hand, RotateCcw, Archive, Globe, ArrowLeft, Mail, ClipboardPaste, MessageCircle } from 'lucide-react';
+import { Bot, UserRound, Send, Hand, RotateCcw, Archive, Globe, ArrowLeft, Mail, ClipboardPaste, MessageCircle, HelpCircle } from 'lucide-react';
 import { invokeFn } from '../components/AutopilotSettings';
 import { supabase, timeAgo, fmtDateTime, stageLabel } from '../lib/supabase';
 
 const SOCIAL = { facebook: 'Messenger', instagram: 'Instagram', whatsapp: 'WhatsApp' };
 
 const FILTERS = [
+  { key: 'ask', label: 'Bot asks you' },
   { key: 'open', label: 'Open' },
   { key: 'human', label: 'Needs human' },
   { key: 'closed', label: 'Closed' },
@@ -21,13 +22,18 @@ export default function Inbox() {
   const [reply, setReply] = useState('');
   const [busy, setBusy] = useState('');
   const [sendErr, setSendErr] = useState('');
+  const [questions, setQuestions] = useState([]); // the bot's open questions to the team
+  const [answer, setAnswer] = useState('');
   const bottom = useRef(null);
 
   const active = convs.find((c) => c.id === activeId);
 
   const loadConvs = async () => {
+    const { data: qs } = await supabase.from('owner_questions').select('*').eq('status', 'open').order('created_at');
+    setQuestions(qs ?? []);
     let q = supabase.from('conversations').select('*, leads(id, name, phone, email, organization, stage, score)')
       .order('last_message_at', { ascending: false }).limit(200);
+    if (filter === 'ask') q = q.in('id', (qs ?? []).map((x) => x.conversation_id).concat('00000000-0000-0000-0000-000000000000'));
     if (filter === 'open') q = q.neq('status', 'closed');
     if (filter === 'human') q = q.eq('status', 'human');
     if (filter === 'closed') q = q.eq('status', 'closed');
@@ -59,6 +65,7 @@ export default function Inbox() {
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, () => loadConvs())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'owner_questions' }, () => loadConvs())
       .subscribe();
     return () => { supabase.removeChannel(ch); };
   }, [filter]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -98,6 +105,25 @@ export default function Inbox() {
       await invokeFn('chat', { action: 'team_send', conversation_id: active.id, text });
       setReply('');
       await loadMessages(active.id);
+      loadConvs();
+    } catch (err) {
+      setSendErr(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  // the team answers the bot's question; the bot writes the reply to the client in its own words
+  const openQuestion = questions.find((q) => q.conversation_id === activeId) ?? null;
+  const sendAnswer = async (e) => {
+    e.preventDefault();
+    if (!openQuestion || !answer.trim()) return;
+    setBusy('answer');
+    setSendErr('');
+    try {
+      await invokeFn('autopilot', { action: 'owner_answer', question_id: openQuestion.id, answer: answer.trim() });
+      setAnswer('');
+      await loadMessages(activeId);
       loadConvs();
     } catch (err) {
       setSendErr(err.message);
@@ -146,6 +172,7 @@ export default function Inbox() {
             </div>
             <div className="conv-row small">
               <span className={`status ${c.status}`}>{c.status === 'bot' ? 'Bot handling' : c.status === 'human' ? 'Human' : 'Closed'}</span>
+              {questions.some((q) => q.conversation_id === c.id) && <span className="tag hot-tag">Bot asks you</span>}
               {c.leads?.stage && <span className="muted">{stageLabel(c.leads.stage)}</span>}
             </div>
           </button>
@@ -181,7 +208,7 @@ export default function Inbox() {
 
             <div className="thread-body">
               {active.leads && (
-                <Link to="/leads" className="lead-strip">
+                <Link to={`/leads?lead=${active.leads.id}`} className="lead-strip">
                   <b>Lead:</b> {active.leads.name || '—'} {active.leads.phone && `· ${active.leads.phone}`} {active.leads.email && `· ${active.leads.email}`}
                   <span className="tag">{stageLabel(active.leads.stage)}</span>
                   <span className="score">{active.leads.score}</span>
@@ -190,7 +217,7 @@ export default function Inbox() {
               {messages.map((m) => (
                 <div key={m.id} className={`bubble-row ${m.role === 'visitor' ? 'left' : 'right'}`}>
                   {m.role !== 'visitor' && (
-                    <span className="bubble-who">{m.role === 'bot' ? <><Bot size={12} /> Bot</> : <><UserRound size={12} /> Team</>}</span>
+                    <span className="bubble-who">{m.role === 'bot' ? <><Bot size={12} /> Bot{m.meta?.owner_answer ? ` · from ${m.meta.answered_by ?? 'your'} answer` : ''}</> : <><UserRound size={12} /> {m.meta?.by ?? 'Team'}</>}</span>
                   )}
                   {m.meta?.subject && <span className="bubble-opts">✉ {m.meta.subject}{m.meta.test ? ' · test mode' : ''}</span>}
                   <div className={`bubble ${m.role}`}>{m.content}</div>
@@ -201,9 +228,22 @@ export default function Inbox() {
               <div ref={bottom} />
             </div>
 
+            {openQuestion && (
+              <form className="card" style={{ margin: '8px 12px', padding: 14, borderColor: '#d8b4fe' }} onSubmit={sendAnswer}>
+                <div className="small" style={{ marginBottom: 6 }}><HelpCircle size={14} className="inline-icon" /> <b>The bot needs your answer</b> <span className="muted">· asked {timeAgo(openQuestion.created_at)}</span></div>
+                <div style={{ marginBottom: 8 }}>{openQuestion.question}</div>
+                <textarea rows={3} value={answer} onChange={(e) => setAnswer(e.target.value)} style={{ width: '100%' }}
+                  placeholder="Write the facts, e.g. “For 20 schools: ₹48 lakh incl. installation and teacher training, delivery in 6 weeks.” The bot turns it into a polite reply." />
+                <div className="row" style={{ marginTop: 8 }}>
+                  <button className="btn primary" disabled={!answer.trim() || !!busy}><Send size={15} /> {busy === 'answer' ? 'Bot is replying…' : 'Send to the bot'}</button>
+                  <span className="small muted">The client only ever talks to the bot. Your numbers are used exactly as written.</span>
+                </div>
+              </form>
+            )}
             {isEmail && (
               <div className="small muted email-hint">
-                Write your email and click <b>Send email</b> (the bot stops for this conversation), or paste the client's emailed reply and click <b>Add their reply</b> so the bot answers it.
+                The bot reads replies from Gmail and answers them itself. To write yourself, type below and click <b>Send email</b> (the bot stops for this conversation; use <b>Give back to bot</b> to resume).
+                A reply that didn&apos;t come in through Gmail? Paste it and click <b>Add their reply</b>.
               </div>
             )}
             {sendErr && <div className="error" style={{ margin: '0 12px' }}>{sendErr}</div>}
