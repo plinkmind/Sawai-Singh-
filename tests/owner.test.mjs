@@ -19,11 +19,12 @@ function fakeRaw(data = {}) {
     return chain;
   };
   const auth = { admin: {
-    createUser: async (o) => { log.push({ createUser: o }); (data.team_members ??= []).push({ user_id: 'u-new', org_id: 'org-new', email: o.email }); return { data: { user: { id: 'u-new' } } }; },
+    createUser: async (o) => { log.push({ createUser: o }); return { data: { user: { id: 'u-new' } } }; }, // like Supabase: no company yet
     updateUserById: async (id, o) => { log.push({ updateUser: id, o }); return { error: null }; },
     deleteUser: async (id) => { log.push({ deleteUser: id }); },
   } };
-  return { from, auth, log };
+  const rpc = async (fn, args) => { log.push({ rpc: fn, args }); return data.rpcError ? { data: null, error: { message: data.rpcError } } : { data: 'org-new', error: null }; };
+  return { from, auth, rpc, log };
 }
 
 test('only an active admin of the original organisation is the owner', async () => {
@@ -49,6 +50,14 @@ test('creating a company makes a confirmed login flagged as a company', async ()
   const made = raw.log.find((x) => x.createUser).createUser;
   assert.equal(made.email_confirm, true);
   assert.deepEqual(made.app_metadata, { plinkmind_company: true });
+  assert.deepEqual(raw.log.find((x) => x.rpc).args, { p_user: 'u-new', p_email: 'boss@acme.co', p_company: 'Acme', p_name: 'Ravi' });
+});
+
+test('if the company cannot be set up, the new login is removed again', async () => {
+  const raw = fakeRaw({ team_members: [], rpcError: 'function setup_company does not exist' });
+  const r = await createCompany(raw, { company: 'Acme', email: 'boss@acme.co', password: 'abcdefgh12' });
+  assert.match(r.error, /033_company_setup\.sql/);
+  assert.deepEqual(raw.log.find((x) => x.deleteUser), { deleteUser: 'u-new' });
 });
 
 test('an email that already has a login is refused', async () => {

@@ -82,11 +82,13 @@ export async function createCompany(raw: any, b: any) {
   });
   if (error) return { error: /already|registered|exists/i.test(error.message) ? "That email already has a login." : error.message };
   const uid = data?.user?.id;
-  const { data: m } = await raw.from("team_members").select("org_id").eq("user_id", uid).maybeSingle();
-  if (!m?.org_id) {
+  // Supabase saves app_metadata just after the login, so the company is set up here, explicitly
+  const { data: org, error: e2 } = await raw.rpc("setup_company", { p_user: uid, p_email: v.email, p_company: v.company, p_name: v.name || null });
+  if (e2 || !org) {
     await raw.auth.admin.deleteUser(uid).catch(() => {});
-    return { error: "The login was not given a company. Run 032_companies.sql in the SQL Editor, then try again." };
+    return { error: `The company could not be set up (${e2?.message ?? "no organisation"}). Run 033_company_setup.sql in the SQL Editor, then try again.` };
   }
+  const m = { org_id: org as string };
   return { ok: true, org_id: m.org_id, email: v.email, company: v.company };
 }
 

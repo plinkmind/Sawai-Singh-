@@ -58,3 +58,14 @@ test('a company cannot disable or rename others, or itself', async () => {
   await assert.rejects(asUser(db, boss, (q) => q.query(`update organizations set disabled_at = null`)), /permission denied/);
   assert.equal((await one(db, 'select disabled_at from organizations where id = $1', [first])).disabled_at, null);
 });
+
+test('setup_company: the server sets up a company for a new login, once; signed-in users cannot call it', async () => {
+  const u = await addUser(db, 'new@beta.test'); // like Supabase: the flag arrives after the login, so no company yet
+  assert.equal(await orgOf(u), undefined);
+  const org = (await one(db, `select setup_company($1, 'New@Beta.test', 'Beta Labs', 'Asha') v`, [u])).v;
+  assert.equal(await orgOf(u), org);
+  assert.deepEqual(await one(db, 'select role, name, email from team_members where user_id = $1', [u]), { role: 'admin', name: 'Asha', email: 'new@beta.test' });
+  assert.equal((await one(db, 'select company_name from bot_settings where org_id = $1', [org])).company_name, 'Beta Labs');
+  assert.equal((await one(db, `select setup_company($1, 'new@beta.test', 'Again') v`, [u])).v, org); // a retry changes nothing
+  await assert.rejects(asUser(db, stranger, (q) => q.query(`select setup_company($1, 'x@y.z', 'Mine')`, [stranger])), /permission denied/);
+});
