@@ -1,8 +1,9 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Home, Target, Users, Sparkles, CalendarDays, Zap, Settings as SettingsIcon, LogOut, Menu, X, Search, Bell, ChevronDown, Building2,
+  Home, Target, Users, Sparkles, CalendarDays, Zap, Settings as SettingsIcon, LogOut, Menu, X, Search, Bell, ChevronDown, Building2, KeyRound,
 } from 'lucide-react';
+import Modal from './Modal';
 import { supabase, timeAgo } from '../lib/supabase';
 import Logo from '../components/Logo';
 import AlertToasts, { useAlerts } from './AlertToasts';
@@ -143,7 +144,7 @@ function AlertsBell({ version }) {
   );
 }
 
-function UserMenu({ session }) {
+function UserMenu({ session, onPassword }) {
   const { me, isAdmin, rolesOn, org } = useTeam();
   const [open, setOpen] = useState(false);
   const box = useDismiss(open, () => setOpen(false));
@@ -162,6 +163,7 @@ function UserMenu({ session }) {
             <span className="small muted"><Building2 size={12} className="inline-icon" /> {org?.name || 'My company'}{rolesOn ? ` · ${isAdmin ? 'Admin' : 'Rep'}` : ''}</span>
           </div>
           <Link to="/settings" onClick={() => setOpen(false)}><SettingsIcon size={15} /> Settings</Link>
+          <button onClick={() => { setOpen(false); onPassword(); }}><KeyRound size={15} /> Change my password</button>
           <button onClick={() => supabase.auth.signOut()}><LogOut size={15} /> Sign out</button>
         </div>
       )}
@@ -173,6 +175,7 @@ export default function Layout({ session }) {
   const [counts, setCounts] = useState({ opps: 0, leads: 0, chats: 0, meetings: 0 });
   const [alertsVersion, setAlertsVersion] = useState(0);
   const [open, setOpen] = useState(false);
+  const [pwOpen, setPwOpen] = useState(false);
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { toasts, dismiss } = useAlerts();
@@ -230,6 +233,7 @@ export default function Layout({ session }) {
             <b className="ellipsis" title={session.user.email}>{name}</b>
             {rolesOn && <span>{isAdmin ? 'Admin' : 'Sales rep'}</span>}
           </div>
+          <button className="icon-btn light" aria-label="Change my password" title="Change my password" onClick={() => setPwOpen(true)}><KeyRound size={17} /></button>
           <button className="icon-btn light" aria-label="Sign out" title="Sign out" onClick={() => supabase.auth.signOut()}><LogOut size={17} /></button>
         </div>
       </aside>
@@ -241,13 +245,13 @@ export default function Layout({ session }) {
           <GlobalSearch />
           <span className="spacer" />
           <AlertsBell version={alertsVersion} />
-          <UserMenu session={session} />
+          <UserMenu session={session} onPassword={() => setPwOpen(true)} />
         </header>
         {ready && rolesOn && !me?.active ? (
           <div className="page">
             <div className="card narrow">
               <h2>Your access is turned off</h2>
-              <p className="muted">An admin has turned off your account (Settings → Team). Ask them to turn it back on.</p>
+              <p className="muted">Your account or your company&apos;s access is paused. Ask your company admin, or contact PlinkMind if the whole company is affected.</p>
             </div>
           </div>
         ) : (
@@ -255,6 +259,40 @@ export default function Layout({ session }) {
         )}
       </main>
       <AlertToasts toasts={toasts} onDismiss={dismiss} onOpen={(t) => { dismiss(t.id); if (t.link) navigate(t.link); }} />
+      {pwOpen && <ChangePassword onClose={() => setPwOpen(false)} />}
     </div>
+  );
+}
+
+// Change my password: everyone, e.g. after signing in with the password PlinkMind sent
+function ChangePassword({ onClose }) {
+  const [pw, setPw] = useState('');
+  const [pw2, setPw2] = useState('');
+  const [err, setErr] = useState('');
+  const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const save = async (e) => {
+    e.preventDefault();
+    setErr('');
+    if (pw.length < 10 || !/[a-z]/i.test(pw) || !/\d/.test(pw)) return setErr('Use at least 10 characters, with letters and a number.');
+    if (pw !== pw2) return setErr('The two passwords are not the same.');
+    setBusy(true);
+    const { error } = await supabase.auth.updateUser({ password: pw });
+    setBusy(false);
+    if (error) setErr(/reauthenticat/i.test(error.message) ? 'For safety, sign out, sign in again, and then change the password.' : error.message);
+    else setDone(true);
+  };
+  return (
+    <Modal title="Change my password" onClose={onClose}
+      footer={done ? <button className="btn primary" type="button" onClick={onClose}>Done</button>
+        : <><button className="btn ghost" type="button" onClick={onClose}>Cancel</button><button className="btn primary" form="change-pw" disabled={busy}>{busy ? 'Saving…' : 'Save new password'}</button></>}>
+      {done ? <p>Your password is changed. Use it next time you sign in.</p> : (
+        <form id="change-pw" onSubmit={save}>
+          <label className="field"><span>New password</span><input type="password" autoComplete="new-password" required value={pw} onChange={(e) => setPw(e.target.value)} /></label>
+          <label className="field"><span>New password again</span><input type="password" autoComplete="new-password" required value={pw2} onChange={(e) => setPw2(e.target.value)} /></label>
+          {err && <div className="error">{err}</div>}
+        </form>
+      )}
+    </Modal>
   );
 }

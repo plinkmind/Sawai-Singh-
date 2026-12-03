@@ -13,11 +13,11 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { supabase } from './supabase';
 
 const TeamContext = createContext({
-  me: null, isAdmin: true, members: [], org: null, ready: false, rolesOn: false, reload: () => {}, memberName: (e) => e ?? '',
+  me: null, isAdmin: true, isOwner: false, members: [], org: null, ready: false, rolesOn: false, reload: () => {}, memberName: (e) => e ?? '',
 });
 
 export function TeamProvider({ session, children }) {
-  const [state, setState] = useState({ me: null, members: [], org: null, ready: false, rolesOn: false });
+  const [state, setState] = useState({ me: null, members: [], org: null, ready: false, rolesOn: false, isOwner: false });
 
   const reload = useCallback(async () => {
     const user = session?.user;
@@ -32,7 +32,9 @@ export function TeamProvider({ session, children }) {
     const me = all.find((m) => m.user_id === user.id) ?? { user_id: user.id, email: user.email, role: 'rep', active: false };
     // the signed-in person's organisation (the database only ever shows their own)
     const { data: org } = await supabase.from('organizations').select('id, name, public_key, agents_state, agents_state_at').maybeSingle();
-    setState({ me, members: all, org: org ?? null, ready: true, rolesOn: true });
+    // the owner of the app (admin of the original organisation) also sees Settings → Companies
+    const { data: owner } = await supabase.rpc('is_platform_owner');
+    setState({ me, members: all, org: org ?? null, ready: true, rolesOn: true, isOwner: owner === true });
   }, [session?.user]);
 
   useEffect(() => {
@@ -64,6 +66,14 @@ export function TeamProvider({ session, children }) {
 export const useTeam = () => useContext(TeamContext);
 
 export { initials, avatarColor } from './people.js';
+
+/** Settings → Companies: only the owner of the app. */
+export function OwnerOnly({ children }) {
+  const { isOwner, ready } = useTeam();
+  if (!ready) return <div className="center-screen muted">Loading…</div>;
+  if (isOwner) return children;
+  return <div className="page"><div className="card narrow"><h2>Not available</h2><p className="muted">Only the owner of PlinkMind Sales manages companies.</p></div></div>;
+}
 
 /** Shown instead of an admin-only page when a rep opens it. */
 export function AdminOnly({ children }) {

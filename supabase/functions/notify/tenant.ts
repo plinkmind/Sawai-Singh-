@@ -111,8 +111,10 @@ export function tenantClient<T extends object>(raw: T): T & { unscoped: T } {
 }
 
 // ───────────── finding organisations ─────────────
+// Disabled companies (Settings → Companies) are left out: their bot and searches stop.
 export async function allOrgIds(raw: any): Promise<string[]> {
-  const { data, error } = await raw.from("organizations").select("id").order("created_at");
+  let { data, error } = await raw.from("organizations").select("id").is("disabled_at", null).order("created_at");
+  if (error && /disabled_at/.test(error.message ?? "")) ({ data, error } = await raw.from("organizations").select("id").order("created_at")); // before 032
   if (error) throw new Error(`Could not list organisations: ${error.message}. Run 022_organizations.sql.`);
   return (data ?? []).map((o: any) => o.id);
 }
@@ -126,8 +128,8 @@ export async function defaultOrgId(raw: any): Promise<string | null> {
 
 export async function orgIdByPublicKey(raw: any, key: unknown): Promise<string | null> {
   if (typeof key !== "string" || !/^[a-f0-9]{16,64}$/i.test(key)) return null;
-  const { data } = await raw.from("organizations").select("id").eq("public_key", key.toLowerCase()).maybeSingle();
-  return data?.id ?? null;
+  const { data } = await raw.from("organizations").select("id, disabled_at").eq("public_key", key.toLowerCase()).maybeSingle();
+  return data && !data.disabled_at ? data.id : null; // a disabled company's website chat stops answering
 }
 
 // Runs fn once per organisation, one after the other. One organisation's error

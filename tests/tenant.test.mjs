@@ -14,6 +14,7 @@ function fakeClient(orgs = [A, B]) {
     calls.push(c);
     const chain = {
       eq: (k, v) => { c.filters.push([k, v]); return chain; },
+      is: (k, v) => { c.filters.push([k, `is ${v}`]); return chain; },
       order: () => chain,
       then: (res) => res({ data: table === 'organizations' ? orgs.map((id) => ({ id })) : [], error: null }),
     };
@@ -99,6 +100,8 @@ test('a schedule call runs every organisation; one failing does not stop the nex
   const seen = [];
   const out = await runForOrgs(raw, undefined, async () => { seen.push(currentOrgId()); if (currentOrgId() === A) throw new Error('A broke'); return 'ok'; });
   assert.deepEqual(seen, [A, B]);
+  // disabled companies are never run (their bot and searches stop)
+  assert.deepEqual(raw.calls.find((c) => c.table === 'organizations').filters, [['disabled_at', 'is null']]);
   assert.equal(out.organisations[0].error, 'A broke');
   assert.equal(out.organisations[1].result, 'ok');
   assert.equal(await runForOrgs(raw, B, async () => currentOrgId()), B);

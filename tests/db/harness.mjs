@@ -20,6 +20,7 @@ const SUPABASE_STUB = `
     id uuid primary key default gen_random_uuid(),
     email text unique,
     raw_user_meta_data jsonb not null default '{}'::jsonb,
+    raw_app_meta_data jsonb not null default '{}'::jsonb,
     created_at timestamptz not null default now()
   );
   create function auth.uid() returns uuid language sql stable as
@@ -52,8 +53,9 @@ export async function migrate(db, { from = 1, to = 999 } = {}) {
   }
 }
 
-export async function addUser(db, email, meta = {}) {
-  const r = await db.query('insert into auth.users (email, raw_user_meta_data) values ($1, $2) returning id', [email, JSON.stringify(meta)]);
+// appMeta = what only the service key can set, e.g. { plinkmind_company: true } for a company the owner creates
+export async function addUser(db, email, meta = {}, appMeta = {}) {
+  const r = await db.query('insert into auth.users (email, raw_user_meta_data, raw_app_meta_data) values ($1, $2, $3) returning id', [email, JSON.stringify(meta), JSON.stringify(appMeta)]);
   return r.rows[0].id;
 }
 

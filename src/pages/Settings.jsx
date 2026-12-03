@@ -2,10 +2,10 @@
 // Daily work is in the main menu, sources and agents in Automation; the rest lives here.
 import { Suspense } from 'react';
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Building2, Boxes, BookOpen, TrendingUp, MailCheck, Users, Code2, Trash2 } from 'lucide-react';
+import { Building2, Boxes, BookOpen, TrendingUp, MailCheck, Users, Code2, Trash2, Briefcase } from 'lucide-react';
 import { useTeam } from '../lib/team';
 
-// Add a settings page here and in App.jsx. admin: true → only admins see it.
+// Add a settings page here and in App.jsx. admin: true → only admins see it; owner: true → only the owner of the app.
 export const SECTIONS = [
   { group: 'Your business', items: [
     { to: '/settings', end: true, label: 'Business profile', icon: Building2, admin: true, hint: 'Website, what you sell, where' },
@@ -19,6 +19,9 @@ export const SECTIONS = [
   { group: 'Data', items: [
     { to: '/settings/data', label: 'Clear data', icon: Trash2, admin: true, hint: 'Delete leads, opportunities, chats… and start fresh' },
   ] },
+  { group: 'PlinkMind', items: [
+    { to: '/settings/companies', label: 'Companies', icon: Briefcase, admin: true, owner: true, hint: 'Create and manage customer companies' },
+  ] },
   { group: 'Optional', items: [
     { to: '/settings/team', label: 'Team', icon: Users, admin: true },
     { to: '/settings/widget', label: 'Website widget', icon: Code2, admin: true },
@@ -26,10 +29,10 @@ export const SECTIONS = [
 ];
 
 export default function Settings() {
-  const { isAdmin, ready } = useTeam();
+  const { isAdmin, isOwner, ready } = useTeam();
   const { pathname } = useLocation();
   const groups = SECTIONS
-    .map((g) => ({ ...g, items: g.items.filter((i) => isAdmin || !i.admin) }))
+    .map((g) => ({ ...g, items: g.items.filter((i) => (isAdmin || !i.admin) && (isOwner || !i.owner)) }))
     .filter((g) => g.items.length);
   // a rep has no Business profile: open the first page they can see
   if (ready && !isAdmin && pathname.replace(/\/$/, '') === '/settings') return <Navigate to="/settings/insights" replace />;

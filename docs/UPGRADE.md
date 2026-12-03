@@ -12,6 +12,26 @@ git add -A && git commit -m "Update" && git push        # Vercel redeploys the a
 
 ---
 
+## To version 2.2: selling to companies (Settings → Companies)
+
+1. **Database.** SQL Editor → run `032_companies.sql`.
+2. **Functions and app:**
+   ```bash
+   npm run sync:shared
+   npx --yes supabase functions deploy chat finder notify autopilot orchestrator --no-verify-jwt
+   git add -A && git commit -m "Companies" && git push
+   ```
+3. **Supabase → Authentication → Sign In / Providers → Email**: switch off **Allow new users to sign up**
+   (the database already gives self-made accounts no company; this also stops empty logins being made).
+   Then check that inviting a colleague on Settings → Team still works.
+4. Sign in as yourself → **Settings → Companies → New company**.
+
+What changes for customers: the login page has no "Create account"; each company uses its own
+Gmail/Brevo/AI keys (your server `BREVO_API_KEY` now only sends for your own company); everyone
+can **Change my password** from the menu at the top right.
+
+---
+
 ## To version 2.1: the bot talks to clients through Gmail (December 2026)
 
 1. **Files.** Copy the new files over your project. Make sure these four old files are **gone** from

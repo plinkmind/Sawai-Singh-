@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { draftFor, alertIdeas } from '../src/finder/drafts.js';
 import { ideasFor } from '../src/finder/setupPlan.js';
 import { makeIcs } from '../supabase/functions/_shared/extras.ts';
@@ -48,21 +49,25 @@ test('an unknown kind of business gets no guessed customers (and is told to fill
 test('the product files hold no one-business content', () => {
   const files = [];
   const walk = (d) => { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : /\.(jsx?|ts|css|html)$/.test(f) && files.push(p); } };
-  walk(new URL('../src', import.meta.url).pathname);
+  walk(fileURLToPath(new URL('../src', import.meta.url))); // fileURLToPath: also right on Windows
   for (const f of files) {
     const s = readFileSync(f, 'utf8');
     assert.doesNotMatch(s, /plinkmind\.world|NEP 2020|toolkit/i, f);
   }
 });
 
-test('each client can send through their own Brevo account; the server key is the fallback', async () => {
+test('each company sends through its own Brevo account; the server key only serves the owner\'s company', async () => {
   const { emailKey } = await import('../supabase/functions/_shared/email.ts');
   const { runAsOrg } = await import('../supabase/functions/_shared/tenant.ts');
-  const dbWith = (secret) => ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: secret ? { secret } : null }) }) }) }) });
+  // app_secrets answers with the company's own key; organizations answers whether it is the owner's company
+  const dbWith = (secret, isDefault) => ({
+    from: (t) => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: t === 'organizations' ? { is_default: isDefault } : secret ? { secret } : null }) }) }) }),
+  });
   const before = globalThis.Deno.env.get;
   globalThis.Deno.env.get = (n) => (n === 'BREVO_API_KEY' ? 'server-key' : undefined);
   try {
-    assert.equal(await runAsOrg('11111111-1111-4111-8111-111111111111', () => emailKey(dbWith('client-key'))), 'client-key');
-    assert.equal(await runAsOrg('22222222-2222-4222-8222-222222222222', () => emailKey(dbWith(null))), 'server-key');
+    assert.equal(await runAsOrg('11111111-1111-4111-8111-111111111111', () => emailKey(dbWith('client-key', false))), 'client-key');
+    assert.equal(await runAsOrg('22222222-2222-4222-8222-222222222222', () => emailKey(dbWith(null, true))), 'server-key');
+    assert.equal(await runAsOrg('33333333-3333-4333-8333-333333333333', () => emailKey(dbWith(null, false))), '');
   } finally { globalThis.Deno.env.get = before; }
 });

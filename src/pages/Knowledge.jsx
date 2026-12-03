@@ -43,9 +43,9 @@ const CHATBOT_FIELDS = [
 ];
 
 const EMAIL_FIELDS = [
-  { key: 'signer_name', label: 'Person who signs the emails', placeholder: 'Sawai Singh', help: 'Clients reply to a person. Shown as the sender name and in the signature.' },
-  { key: 'signer_title', label: 'Their title', placeholder: 'Business Development, PlinkMind' },
-  { key: 'logo_url', label: 'Logo for emails (image address)', type: 'url', placeholder: 'https://plinkmind.world/logo.png', help: 'A PNG about 200×50 px. Leave empty for no logo.' },
+  { key: 'signer_name', label: 'Person who signs the emails', placeholder: 'Your name', help: 'Clients reply to a person. Shown as the sender name and in the signature.' },
+  { key: 'signer_title', label: 'Their title', placeholder: 'Business Development' },
+  { key: 'logo_url', label: 'Logo for emails (image address)', type: 'url', placeholder: 'https://yourcompany.com/logo.png', help: 'A PNG about 200×50 px. Leave empty for no logo.' },
   { key: 'sender_name', label: 'Send emails as (name)', placeholder: 'Your company' },
   { key: 'sender_email', label: 'Sender email for Brevo (not needed with Gmail)', type: 'email', placeholder: 'sales@yourcompany.com' },
   { key: 'alert_emails', label: 'Team emails for alerts', placeholder: 'you@yourcompany.com, sales@yourcompany.com', help: 'Comma separated. They get an email when a call is booked and 30 minutes before it.' },

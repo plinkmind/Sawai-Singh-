@@ -251,7 +251,7 @@ function CompanyStep({ s, saveSettings, onOfferingsAdded, setError, flash, exist
           <label className="field"><span>Company name</span><input value={f.company_name} onChange={(e) => setF({ ...f, company_name: e.target.value })} /></label>
           <label className="field"><span>Website</span>
             <div className="row" style={{ flexWrap: 'nowrap' }}>
-              <input value={f.website} placeholder="https://plinkmind.world" onChange={(e) => setF({ ...f, website: e.target.value })} />
+              <input value={f.website} placeholder="https://yourcompany.com" onChange={(e) => setF({ ...f, website: e.target.value })} />
               <button type="button" className="btn" onClick={readSite} disabled={reading}><Sparkles size={15} /> {reading ? 'Reading…' : 'Read my website'}</button>
             </div>
             <small className="muted">Reads your site and suggests your offerings.</small>
@@ -474,9 +474,9 @@ function AutopilotStep({ s, saveSettings, flash }) {
         </p>
         <div className="form-grid">
           <label className="field"><span>Send emails as (name)</span><input value={f.sender_name} placeholder="PlinkMind" onChange={(e) => setF({ ...f, sender_name: e.target.value })} /></label>
-          <label className="field"><span>Sender email (verified in Brevo)</span><input type="email" value={f.sender_email} placeholder="sales@plinkmind.world" onChange={(e) => setF({ ...f, sender_email: e.target.value })} /></label>
+          <label className="field"><span>Sender email (verified in Brevo)</span><input type="email" value={f.sender_email} placeholder="sales@yourcompany.com" onChange={(e) => setF({ ...f, sender_email: e.target.value })} /></label>
           <label className="field" style={{ gridColumn: '1 / -1' }}><span>Test mode: send every bot email to me instead</span>
-            <input type="email" value={f.autopilot_test_email} placeholder="you@plinkmind.world — leave empty to email real clients" onChange={(e) => setF({ ...f, autopilot_test_email: e.target.value })} />
+            <input type="email" value={f.autopilot_test_email} placeholder="you@yourcompany.com — leave empty to email real clients" onChange={(e) => setF({ ...f, autopilot_test_email: e.target.value })} />
             <small className="muted">Recommended for the first few days, so you see exactly what clients will get.</small>
           </label>
         </div>

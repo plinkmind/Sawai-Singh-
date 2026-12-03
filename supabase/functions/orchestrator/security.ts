@@ -92,6 +92,9 @@ export async function teamUser(db: any, req: Request): Promise<TeamUser | null> 
     return null;
   }
   if (!m || !m.active || !m.org_id) return null;
+  // a disabled company (Settings → Companies) gets nothing either
+  const { data: org, error: e2 } = await db.from("organizations").select("disabled_at").eq("id", m.org_id).maybeSingle();
+  if (!e2 && org?.disabled_at) return null;
   return { id: u.id, email, role: m.role === "admin" ? "admin" : "rep", org_id: m.org_id };
 }
 

@@ -15,6 +15,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, withCors } from "./security.ts";
+import { createCompany, isOwner, listCompanies, OWNER_ONLY, resetCompanyPassword, setCompanyActive } from "./owner.ts";
 import { requireOrgId, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { emailKey } from "./email.ts";
 import { runAgentTask, type TaskHandler } from "./tasks.ts";
@@ -697,6 +698,17 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
     if (member.role !== "admin") return json({ error: ADMIN_ONLY }, 403);
     const r = await dailyBrief(true);
     return json(r);
+  }
+
+  // Settings → Companies (only the owner of the app)
+  if (typeof body?.action === "string" && body.action.startsWith("owner_")) {
+    if (!(await isOwner(plain, member))) return json({ error: OWNER_ONLY }, 403);
+    const r: any = body.action === "owner_companies" ? await listCompanies(plain)
+      : body.action === "owner_create_company" ? await createCompany(plain, body)
+      : body.action === "owner_set_company_active" ? await setCompanyActive(plain, body)
+      : body.action === "owner_reset_password" ? await resetCompanyPassword(plain, body)
+      : { error: "unknown action" };
+    return json(r, "error" in r ? 400 : 200);
   }
 
   if (body?.action === "invite_member") {

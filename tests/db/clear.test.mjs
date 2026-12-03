@@ -11,12 +11,13 @@ const count = async (t, o) => (await one(db, `select count(*)::int n from ${t} w
 before(async () => {
   db = await freshDb();
   await migrate(db);
-  boss = await addUser(db, 'boss@one.test', { company: 'One' });
-  other = await addUser(db, 'boss@two.test', { company: 'Two' });
+  await addUser(db, 'owner@plinkmind.test'); // the first login owns the original organisation
+  boss = await addUser(db, 'boss@one.test', { company: 'One' }, { plinkmind_company: true }); // companies the owner created
+  other = await addUser(db, 'boss@two.test', { company: 'Two' }, { plinkmind_company: true });
   org = (await one(db, 'select org_id from team_members where user_id = $1', [boss])).org_id;
   otherOrg = (await one(db, 'select org_id from team_members where user_id = $1', [other])).org_id;
   rep = await addUser(db, 'rep@one.test');
-  await db.query(`update team_members set org_id = $1, role = 'rep' where user_id = $2`, [org, rep]);
+  await db.query(`insert into team_members (user_id, email, role, org_id) values ($1, 'rep@one.test', 'rep', $2)`, [rep, org]);
   for (const o of [org, otherOrg]) {
     await db.query(`insert into offerings (org_id, name) values ($1, 'VR lab')`, [o]);
     const lead = (await one(db, `insert into leads (org_id, name) values ($1, 'Asha') returning id`, [o])).id;

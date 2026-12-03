@@ -4,7 +4,7 @@ import { supabase, SUPABASE_URL } from './lib/supabase';
 import Layout from './components/Layout';
 import Redirect from './components/Redirect';
 import Login from './pages/Login';
-import { AdminOnly, TeamProvider } from './lib/team';
+import { AdminOnly, OwnerOnly, TeamProvider } from './lib/team';
 
 // Each page is loaded only when it's opened, so the public chat widget and
 // landing pages stay small and fast for website visitors.
@@ -32,6 +32,7 @@ const EmailPerformance = lazy(() => import('./pages/EmailPerformance'));
 const Team = lazy(() => import('./pages/Team'));
 const WidgetSetup = lazy(() => import('./pages/WidgetSetup'));
 const ClearData = lazy(() => import('./pages/ClearData'));
+const Companies = lazy(() => import('./pages/Companies'));
 // full-page tools, opened from a lead or a bookmark
 const SavePost = lazy(() => import('./pages/SavePost'));
 const Proposal = lazy(() => import('./pages/Proposal'));
@@ -120,6 +121,7 @@ export default function App() {
             <Route path="team" element={<AdminOnly><Team /></AdminOnly>} />
             <Route path="widget" element={<AdminOnly><WidgetSetup /></AdminOnly>} />
             <Route path="data" element={<AdminOnly><ClearData /></AdminOnly>} />
+            <Route path="companies" element={<AdminOnly><OwnerOnly><Companies /></OwnerOnly></AdminOnly>} />
             <Route path="*" element={<Navigate to="/settings" replace />} />
           </Route>
           {Object.entries(MOVED).map(([from, to]) => <Route key={from} path={from} element={<Redirect to={to} />} />)}

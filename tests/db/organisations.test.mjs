@@ -21,7 +21,7 @@ before(async () => {
   `);
   await migrate(db, { from: 22 });
   await migrate(db, { from: 22 }); // running the new files again changes nothing
-  acme = await addUser(db, 'boss@acme.test', { company: 'Acme Drones' });
+  acme = await addUser(db, 'boss@acme.test', { company: 'Acme Drones' }, { plinkmind_company: true }); // created on Settings → Companies
   org1 = (await one(db, 'select id from organizations where is_default')).id;
   org2 = (await one(db, 'select id from organizations where not is_default')).id;
 });
@@ -37,7 +37,7 @@ test('existing data moves into the first organisation, nothing is lost', async (
   assert.equal((await one(db, 'select agents_state from organizations where is_default')).agents_state, 'running');
 });
 
-test('a new sign-up gets its own organisation, settings and nine agents; and starts stopped', async () => {
+test('a company the owner creates gets its own organisation, settings and nine agents; and starts stopped', async () => {
   const o = await one(db, 'select name, agents_state from organizations where id = $1', [org2]);
   assert.deepEqual(o, { name: 'Acme Drones', agents_state: 'stopped' });
   assert.equal((await one(db, 'select role from team_members where user_id = $1', [acme])).role, 'admin');
@@ -92,7 +92,7 @@ test('an invitation only counts for a few minutes', async () => {
   const fresh = await addUser(db, 'fresh@acme.test');
   const stale = await addUser(db, 'stale@acme.test');
   assert.equal((await one(db, 'select org_id from team_members where user_id = $1', [fresh])).org_id, org2);
-  assert.notEqual((await one(db, 'select org_id from team_members where user_id = $1', [stale])).org_id, org2);
+  assert.equal(await one(db, 'select org_id from team_members where user_id = $1', [stale]), undefined); // too late: no organisation at all
 });
 
 test('queue: planned only for running organisations, each task claimed once, one per agent (and one per shared function)', async () => {
@@ -158,7 +158,7 @@ test('queue: success, waiting, retry with back-off, final failure, recovery', as
 
 test('start, pause, stop: admins only, and they really gate the queue', async () => {
   const rep = await addUser(db, 'rep2@acme.test');
-  await db.query(`update team_members set org_id = $1, role = 'rep' where user_id = $2`, [org2, rep]);
+  await db.query(`insert into team_members (user_id, email, role, org_id) values ($1, 'rep2@acme.test', 'rep', $2)`, [rep, org2]);
   await assert.rejects(asUser(db, rep, (q) => q.query(`select set_agents_state('running')`)), /Only an admin/);
   await assert.rejects(asUser(db, acme, (q) => q.query(`select claim_agent_tasks(1, 'x')`)), /permission denied/);
   await assert.rejects(asUser(db, acme, (q) => q.query(`update agents set leads_found = 999`)), /permission denied/);
