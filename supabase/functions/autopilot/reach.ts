@@ -3,7 +3,7 @@
 // deno-lint-ignore-file no-explicit-any
 
 import type { ChatMsg } from "./ai.ts";
-import { type Ctx, type Mail, cleanTitle, company, greeting, isProspect, offerName, orgName, pitchLine, short } from "./brain.ts";
+import { type Ctx, type Mail, chatCta, cleanTitle, company, greeting, isProspect, offerName, orgName, pitchLine, short } from "./brain.ts";
 
 // A number WhatsApp can deliver to ("919829012345"), or null.
 // Indian mobiles (10 digits starting 6–9) in any usual spelling; other countries only when written with "+".
@@ -62,7 +62,7 @@ export function reengageEmail(ctx: Ctx): Mail {
       pitchLine(ctx),
       "If a short call would help, pick a time below. If not, no reply is needed and I won't write again.",
     ],
-    cta: { label: "Pick a call time", url: ctx.bookingLink },
+    cta: chatCta(ctx),
   };
 }
 

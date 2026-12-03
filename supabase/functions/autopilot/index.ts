@@ -131,7 +131,8 @@ async function sentToday(): Promise<number> {
 const replyAddress = (s: any, token: string) =>
   s.inbound_connected && s.reply_domain ? `r-${token}@${String(s.reply_domain).trim().toLowerCase()}` : String(s.sender_email);
 
-const bookingLink = (token: string) => `${SITE_URL}/chat?page=opp-${token}&start=${encodeURIComponent("Book a call")}`;
+// short and clean in the email: /c/<token> opens the chat with "Book a call" (src/App.jsx)
+const bookingLink = (token: string) => `${SITE_URL}/c/${token}`;
 
 const viaGmail = (s: any) => s?.email_via === "gmail";
 
@@ -475,7 +476,7 @@ async function laterCheckIns(s: any, k: any, budget: { left: number }, out: any)
       const sent = await sendToClient(s, conv, {
         subject,
         paragraphs: ["Hello,", `As promised, I'm checking back about ${about}. Is now a better time for a short 15-minute call?`],
-        cta: { label: "Pick a call time", url: bookingLink(conv.email_token) },
+        cta: { label: `Chat with ${String(s.bot_signature ?? "").trim() || `${s.company_name || "our"} Assistant`}`, url: bookingLink(conv.email_token) },
         optOut: true,
       });
       await addMessage(conv.id, "bot", sent.text, { email: true, subject, check_back: true, via: sent.via });

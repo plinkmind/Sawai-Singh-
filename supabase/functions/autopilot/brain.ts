@@ -120,6 +120,9 @@ export type Personal = { opening?: string | null; why?: string | null } | null;
 export const orgName = (ctx: Ctx) => String(ctx.opp.org || ctx.opp.title || "your organisation").split(" — ")[0].trim();
 export const company = (ctx: Ctx) => String(ctx.settings?.company_name || "our company").trim();
 export const offerName = (ctx: Ctx) => ctx.offering?.name ?? "our solutions";
+// the email button: "Chat with <your chatbot's name>" (Bot knowledge → "Bot signs emails as")
+export const botName = (ctx: Ctx) => short(String(ctx.settings?.bot_signature ?? "").trim() || `${company(ctx)} Assistant`, 40);
+export const chatCta = (ctx: Ctx) => ({ label: `Chat with ${botName(ctx)}`, url: ctx.bookingLink });
 
 // "Dear Ravi," when we know a plausible first name, else "Hello,"
 export function greeting(ctx: Ctx): string {
@@ -145,7 +148,7 @@ export function firstEmail(ctx: Ctx, personal?: Personal | string | null): Mail 
   const p: Personal = typeof personal === "string" ? { opening: personal } : personal ?? null;
   const aiOpening = p?.opening ?? null;
   const why = p?.why?.trim() || null;
-  const cta = { label: "Pick a call time", url: ctx.bookingLink };
+  const cta = chatCta(ctx);
   if (isTender(ctx.opp) && !isProspect(ctx)) {
     const title = short(cleanTitle(ctx.opp.title ?? ""), 90);
     return {
@@ -156,7 +159,7 @@ export function firstEmail(ctx: Ctx, personal?: Personal | string | null): Mail 
         why || pitchLine(ctx),
         "Could you please confirm the submission process and share the tender documents, and any pre-bid meeting details? We would be glad to answer technical questions before the bid.",
       ],
-      cta: { label: "Talk to our team", url: ctx.bookingLink },
+      cta: chatCta(ctx),
     };
   }
   if (isProspect(ctx)) {
@@ -189,7 +192,7 @@ export function firstEmail(ctx: Ctx, personal?: Personal | string | null): Mail 
 /** Follow-up n (1 = day 3, 2 = day 7, 3 = day 14, the last one). Sent into the same thread. */
 export function followupEmail(ctx: Ctx, n: number): Mail {
   const about = isProspect(ctx) ? `${offerName(ctx)} for ${orgName(ctx)}` : `“${short(cleanTitle(ctx.opp.title ?? ""), 90)}”`;
-  const cta = { label: "Pick a call time", url: ctx.bookingLink };
+  const cta = chatCta(ctx);
   const paragraphs = n <= 1
     ? [
       "Hello,",

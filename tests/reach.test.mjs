@@ -61,7 +61,7 @@ test('the re-engage email is short, new, and offers a call', () => {
   const text = m.paragraphs.join(' ');
   assert.match(text, /VR Lab|VR lab/);
   assert.doesNotMatch(text, /last note|fill your inbox/i);
-  assert.ok(m.cta && /call/i.test(m.cta.label));
+  assert.equal(m.cta.label, 'Chat with PlinkMind Assistant');
   assert.ok(text.split(/\s+/).length < 110);
 });
 

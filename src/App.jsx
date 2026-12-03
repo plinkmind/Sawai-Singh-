@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { supabase, SUPABASE_URL } from './lib/supabase';
 import Layout from './components/Layout';
 import Redirect from './components/Redirect';
@@ -85,6 +85,7 @@ export default function App() {
     <Routes>
       {/* public: embedded in each client's website via widget.js */}
       <Route path="/chat" element={<ChatWidget />} />
+      <Route path="/c/:token" element={<ChatLink />} />
 
       {session === undefined ? (
         <Route path="*" element={<PageLoading />} />
@@ -133,4 +134,11 @@ export default function App() {
     </Suspense>
     </TeamProvider>
   );
+}
+
+// the short link in the bot's emails (/c/<token>) → the chat for that opportunity, starting with "Book a call"
+function ChatLink() {
+  const { token } = useParams();
+  const ok = /^[a-f0-9]{16}$/.test(token ?? '');
+  return <Navigate to={ok ? `/chat?page=opp-${token}&start=${encodeURIComponent('Book a call')}` : '/chat'} replace />;
 }

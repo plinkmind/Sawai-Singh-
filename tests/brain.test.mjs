@@ -132,3 +132,13 @@ test('the bot may send an offering\'s brochure link, never other links', () => {
   assert.equal(safeAiReply('See https://evil.example.com/offer for details.', c), false);
   assert.match(replyPrompt(c, 'Send me details')[0].content, /drive\.google\.com\/file\/d\/abc123/);
 });
+
+test('the email button carries the chatbot name, not "Talk to our team"', () => {
+  const named = firstEmail(ctx({ settings: { company_name: 'PlinkMind', bot_signature: 'PlinkMind Sales Assistant' } }));
+  assert.equal(named.cta.label, 'Chat with PlinkMind Sales Assistant');
+  const unnamed = firstEmail(ctx({ settings: { company_name: 'PlinkMind' } }));
+  assert.equal(unnamed.cta.label, 'Chat with PlinkMind Assistant');
+  const tender = firstEmail(ctx({ settings: { company_name: 'PlinkMind', bot_signature: 'Maya' }, opp: { title: 'Tender for VR lab', url: 'https://x', kind: 'tender' } }));
+  assert.equal(tender.cta.label, 'Chat with Maya');
+  assert.equal(followupEmail(ctx({ settings: { company_name: 'PlinkMind', bot_signature: 'Maya' } }), 1).cta.label, 'Chat with Maya');
+});
