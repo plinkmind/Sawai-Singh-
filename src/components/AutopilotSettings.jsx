@@ -19,7 +19,11 @@ const KEYS = [
   'autopilot_on', 'autopilot_min_score', 'autopilot_daily_limit', 'followup_days', 'max_followups',
   'autopilot_test_email', 'bot_signature', 'ai_base_url', 'ai_model', 'reply_domain',
   'ai_match', 'meeting_link_base', 'weekly_report', 'stale_days',
+  'hot_alerts', 'reengage_days', 'wa_outreach_on', 'wa_outreach_template', 'wa_outreach_lang', 'wa_daily_limit',
 ];
+
+// columns that can't be empty: an emptied box goes back to the default
+const REQUIRED = { wa_outreach_lang: 'en', wa_daily_limit: 20, reengage_days: 0 };
 
 const smartFields = [
   { key: 'ai_match', label: 'AI double-checks every new match (removes job posts, news and other non-buyers)', type: 'checkbox' },
@@ -27,6 +31,17 @@ const smartFields = [
   { key: 'meeting_link_base', label: 'Video call link for booked calls', placeholder: 'https://meet.jit.si/',
     help: 'Free Jitsi link (no account). Leave empty for phone calls only. Clients also get a calendar invite.' },
   { key: 'stale_days', label: 'Remind me when a lead has had no activity for (days)', type: 'number' },
+  { key: 'hot_alerts', label: 'Alert me the moment a client opens the bot\'s email (a good time to call)', type: 'checkbox' },
+  { key: 'reengage_days', label: 'Write once more to clients who never replied, after (days)', type: 'number',
+    help: 'One fresh, short email. 45 is a good start. 0 = never.' },
+];
+
+const waFields = [
+  { key: 'wa_outreach_on', label: 'WhatsApp the clients who have only a phone number, or never answered the emails', type: 'checkbox' },
+  { key: 'wa_outreach_template', label: 'Approved WhatsApp template name', placeholder: 'plinkmind_intro',
+    help: 'Create it in Meta WhatsApp Manager → Message templates (category Marketing). Its text must use {{1}} for the name and {{2}} for the topic.' },
+  { key: 'wa_outreach_lang', label: 'Template language code', placeholder: 'en' },
+  { key: 'wa_daily_limit', label: 'Max WhatsApp messages per day', type: 'number', help: 'Start with 20. Each number gets one message only.' },
 ];
 
 const mainFields = [
@@ -66,10 +81,11 @@ export default function AutopilotSettings() {
     e?.preventDefault();
     setBusy('save');
     setMsg('');
-    const patch = Object.fromEntries(KEYS.map((k) => [k, s[k] === '' ? null : s[k]]));
+    const patch = Object.fromEntries(KEYS.map((k) => [k, s[k] === '' ? (k in REQUIRED ? REQUIRED[k] : null) : s[k]]));
     const { error } = await supabase.from('bot_settings').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', 1);
     if (error) {
-      setMsg(error.message.includes('autopilot') ? 'Run supabase/migrations/010_autopilot.sql in Supabase first.' : error.message);
+      setMsg(/wa_outreach|reengage|hot_alerts|wa_daily/.test(error.message) ? 'Run supabase/migrations/034_reach_more.sql in Supabase first.'
+        : error.message.includes('autopilot') ? 'Run supabase/migrations/010_autopilot.sql in Supabase first.' : error.message);
       setBusy('');
       return false;
     }
@@ -176,6 +192,12 @@ export default function AutopilotSettings() {
             ? <span className="green-text"><CheckCircle2 size={13} className="inline-icon" /> Connected — replies reach the bot by themselves</span>
             : <span className="muted">Not connected — replies come to your sender inbox; paste them in the Inbox</span>}</div>
         </div>
+      </div>
+
+      <h3 className="ap-sub">WhatsApp outreach</h3>
+      <p className="small muted">Uses the WhatsApp number connected in Channels. When the client answers, the WhatsApp bot takes over and they become a lead.</p>
+      <div className="form-grid">
+        {waFields.map((f) => <Field key={f.key} field={f} value={s[f.key]} onChange={set} />)}
       </div>
 
       <h3 className="ap-sub">Smart features</h3>

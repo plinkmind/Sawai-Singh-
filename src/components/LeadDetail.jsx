@@ -2,13 +2,14 @@
 // "Edit" opens the usual lead form.
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bot, UserRound, Mail, Phone, Pencil, MessagesSquare, FileText, Send, Reply, BrainCircuit, HelpCircle, CalendarCheck, Clock, XCircle, Star, MailOpen } from 'lucide-react';
+import { Bot, UserRound, Mail, Phone, Pencil, MessagesSquare, FileText, Send, Reply, BrainCircuit, HelpCircle, CalendarCheck, Clock, XCircle, Star, MailOpen, MessageCircle, ScrollText } from 'lucide-react';
 import Modal from './Modal';
 import { supabase, stageLabel, fmtDateTime, timeAgo } from '../lib/supabase';
 
 const EVENT_ICON = {
   emailed: Send, followup: Send, replied: Reply, understood: BrainCircuit, asked_owner: HelpCircle, owner_answered: UserRound,
   booked: CalendarCheck, later: Clock, lost: XCircle, lead: Star, team: UserRound, opened: MailOpen,
+  whatsapp: MessageCircle, reply: Reply, call_script: ScrollText,
 };
 
 export default function LeadDetail({ lead, onClose, onEdit }) {
@@ -105,6 +106,7 @@ export default function LeadDetail({ lead, onClose, onEdit }) {
               <li key={e.id} style={{ alignItems: 'flex-start' }}>
                 <Icon size={15} style={{ marginTop: 2, flexShrink: 0 }} className="muted" />
                 <div style={{ flex: 1, minWidth: 0 }}>
+                  {e.kind === 'call_script' && <b>Call script (for you, not sent)</b>}
                   <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{e.text}</div>
                   <div className="small muted">{fmtDateTime(e.created_at)}</div>
                 </div>

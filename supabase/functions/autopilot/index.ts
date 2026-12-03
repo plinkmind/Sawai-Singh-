@@ -43,6 +43,7 @@ import {
 } from "./brain.ts";
 import { authUrl, exchangeCode, type Gmail, GmailAuthError, gmailClient, headerOf, messageText, plainAddress } from "./gmail.ts";
 import { type Cta, renderEmail, toParagraphs } from "./emailTemplate.ts";
+import { callScriptPrompt, cleanCallScript, firstName, reengageEmail, topicOf, waNumber, waTemplate } from "./reach.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
@@ -208,14 +209,16 @@ type Outgoing = { subject: string; paragraphs: string[]; cta?: Cta | null; optOu
 
 // Every email to a client goes through here: one template, Gmail (same thread) or Brevo.
 async function sendToClient(s: any, conv: any, o: Outgoing): Promise<{ id: string; testMode: boolean; text: string; via: "gmail" | "brevo" }> {
-  const { html, text } = renderEmail({ paragraphs: o.paragraphs, settings: s, cta: o.cta ?? null, optOut: o.optOut });
+  const testTo = String(s.autopilot_test_email ?? "").trim().toLowerCase();
+  const testMode = EMAIL_RE.test(testTo);
+  // Gmail has no open tracking of its own: a tiny image tells us when the client opens it (never in test mode)
+  const pixelUrl = viaGmail(s) && !testMode && /^[a-f0-9]{16}$/.test(String(conv.email_token ?? "")) ? openPixelUrl(conv.email_token) : null;
+  const { html, text } = renderEmail({ paragraphs: o.paragraphs, settings: s, cta: o.cta ?? null, optOut: o.optOut, pixelUrl });
   const to = String(conv.contact_email);
   if (!viaGmail(s)) {
     const sent = await brevoSend(s, { to, subject: o.subject, text, html, replyTo: replyAddress(s, conv.email_token), inReplyTo: o.inReplyTo ?? conv.last_email_id, attachments: o.attachments });
     return { ...sent, text, via: "brevo" };
   }
-  const testTo = String(s.autopilot_test_email ?? "").trim().toLowerCase();
-  const testMode = EMAIL_RE.test(testTo);
   try {
     const gm = await gmailFor(s);
     const sent = await gm.send({
@@ -318,7 +321,7 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
   for (const opp of opps ?? []) {
     const email = String(opp.contact_email ?? "").trim().toLowerCase();
     if (!EMAIL_RE.test(email)) {
-      await noEmailOpportunity(s, k, opp, out);
+      await noEmailOpportunity(s, k, opp, out, ai);
       continue;
     }
     // organisations from the Client Finder: only checked (verified) addresses are emailed by the bot
@@ -529,8 +532,10 @@ async function run() {
     // outside working hours: the ones without an email still become calls / bids or are marked, so the team sees them
     const { data } = await db.from("opportunities").select("*")
       .eq("status", "new").is("bot_stage", null).is("contact_email", null).gte("match_score", Number(s.autopilot_min_score ?? 50)).limit(40);
-    for (const opp of data ?? []) await noEmailOpportunity(s, k, opp, out);
+    for (const opp of data ?? []) await noEmailOpportunity(s, k, opp, out, ai);
   }
+  await reengage(s, k, budget, out);
+  await waOutreach(s, k, out);
   if (out.to_call) {
     await alert(s, "info", `📞 ${out.to_call} new lead${out.to_call === 1 ? "" : "s"} to call`,
       "These opportunities have a phone number but no email, so the bot can't write to them. They are in Leads with the next step \"Call\".", "/leads", true);
@@ -542,6 +547,10 @@ async function run() {
     await alert(s, "info", `Bot emailed ${out.emailed} new ${out.emailed === 1 ? "opportunity" : "opportunities"}${out.followups ? ` and sent ${out.followups} follow-up${out.followups > 1 ? "s" : ""}` : ""}${test}`,
       "The bot will reply when they answer. See Opportunities → Bot talking.", "/opportunities");
   }
+  if (out.whatsapp) {
+    await alert(s, "info", `💬 Bot sent ${out.whatsapp} WhatsApp message${out.whatsapp === 1 ? "" : "s"}`, "Their replies come to Inbox, where the WhatsApp bot answers them.", "/inbox");
+  }
+  if (out.wa_error) out.errors.push(out.wa_error);
   if (out.errors.length) {
     await alert(s, "info", "Autopilot could not send some emails", out.errors.slice(0, 3).join("\n"), "/settings/knowledge");
   }
@@ -598,7 +607,7 @@ async function tenderLead(s: any, k: any, opp: any, conv: any | null, out: any) 
 }
 
 // no email: a phone number → a lead to call; a tender → a lead to bid; otherwise wait for an email to be found
-async function noEmailOpportunity(s: any, k: any, opp: any, out: any) {
+async function noEmailOpportunity(s: any, k: any, opp: any, out: any, ai: AIConfig | null = null) {
   const phone = String(opp.contact_phone ?? "").trim();
   if (isTender(opp)) {
     await db.from("opportunities").update({ bot_stage: "bid" }).eq("id", opp.id).is("bot_stage", null);
@@ -611,6 +620,7 @@ async function noEmailOpportunity(s: any, k: any, opp: any, out: any) {
     try {
       const leadId = await leadFromOpportunity(k, opp, `Call ${phone}`, new Date(Date.now()).toISOString());
       await db.from("lead_events").insert({ lead_id: leadId, opportunity_id: opp.id, kind: "lead", text: `No email, only a phone number: call ${phone}` });
+      await addCallScript(s, k, opp, leadId, ai);
       out.to_call = (out.to_call ?? 0) + 1;
     } catch (e) {
       await db.from("opportunities").update({ bot_stage: null }).eq("id", opp.id);
@@ -620,6 +630,173 @@ async function noEmailOpportunity(s: any, k: any, opp: any, out: any) {
   }
   await db.from("opportunities").update({ bot_stage: "no_email" }).eq("id", opp.id).is("bot_stage", null);
   out.no_email++;
+}
+
+// ───────────── call script (for the team, never sent) ─────────────
+async function addCallScript(s: any, k: any, opp: any, leadId: string, ai: AIConfig | null) {
+  if (!ai) return;
+  try {
+    const ctx = ctxFor(s, k, opp, [], [], true, "");
+    const script = cleanCallScript(await aiChat(ai, callScriptPrompt(ctx), { maxTokens: 320, timeoutMs: 25000 }));
+    if (script) await db.from("lead_events").insert({ lead_id: leadId, opportunity_id: opp.id, kind: "call_script", text: script.slice(0, 1500) });
+  } catch (e) {
+    console.error("call script", e);
+  }
+}
+
+// ───────────── WhatsApp outreach (an approved template; the WhatsApp bot answers their reply) ─────────────
+async function waSentToday(): Promise<number> {
+  const { count } = await db.from("email_log").select("id", { count: "exact", head: true }).eq("kind", "whatsapp").gte("created_at", istMidnightIso());
+  return count ?? 0;
+}
+
+function waError(j: any, status: number, template: string): string {
+  const e = j?.error ?? {};
+  if (e.code === 190) return "WhatsApp refused the access token (expired or wrong). Paste a new one in Bot knowledge → Channels.";
+  if (e.code === 132001 || e.code === 132000) return `WhatsApp does not know the template “${template}”, or its body does not use exactly {{1}} and {{2}}.`;
+  if (e.code === 131026) return "This number is not on WhatsApp.";
+  return `WhatsApp: ${String(e.message ?? status)}`;
+}
+
+// reason: "phone_only" (no email) or "no_reply" (the emails got no answer)
+async function waReach(s: any, k: any, opp: any, reason: "phone_only" | "no_reply", out: any): Promise<boolean> {
+  const template = String(s.wa_outreach_template ?? "").trim();
+  if (!s.wa_outreach_on || !template || opp.wa_sent_at) return false;
+  const to = waNumber(opp.contact_phone);
+  if (!to) return false;
+  const phoneId = String(s.wa_phone_number_id ?? "").trim();
+  const token = await readSecret("wa_token");
+  if (!token || !phoneId) {
+    out.wa_error = "WhatsApp outreach is on, but WhatsApp is not connected (Bot knowledge → Channels).";
+    return false;
+  }
+  // already talking to this number on WhatsApp → leave it to that chat
+  const { data: chat } = await db.from("conversations").select("id").eq("visitor_id", `wa-${to}`).limit(1).maybeSingle();
+  if (chat) {
+    await db.from("opportunities").update({ wa_sent_at: new Date().toISOString() }).eq("id", opp.id).is("wa_sent_at", null);
+    return false;
+  }
+  const { data: claimed } = await db.from("opportunities").update({ wa_sent_at: new Date().toISOString() }).eq("id", opp.id).is("wa_sent_at", null).select("id");
+  if (!claimed?.length) return false;
+
+  const ctx = ctxFor(s, k, opp, [], [], true, "");
+  const name = firstName(opp.contact_name);
+  const topic = topicOf(ctx);
+  const res = await fetch(`https://graph.facebook.com/${String(s.meta_api_version || "v25.0")}/${phoneId}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to, ...waTemplate(template, String(s.wa_outreach_lang || "en"), [name, topic]) }),
+    signal: AbortSignal.timeout(20000),
+  }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: { message: String(e?.message ?? e) } }) } as any));
+  if (!res.ok) {
+    const msg = waError(await res.json().catch(() => ({})), res.status, template);
+    // a number that isn't on WhatsApp stays marked as tried; anything else is tried again later
+    if (!/not on WhatsApp/.test(msg)) await db.from("opportunities").update({ wa_sent_at: null }).eq("id", opp.id);
+    out.wa_error = msg;
+    return false;
+  }
+
+  const { data: conv } = await db.from("conversations").insert({
+    visitor_id: `wa-${to}`, channel: "whatsapp", external_id: to, display_name: opp.contact_name ?? opp.org_name ?? null, page_url: "whatsapp",
+    status: "bot", opportunity_id: opp.id, lead_id: opp.lead_id ?? null, unread: false, bot_state: { wa_outreach: reason },
+  }).select().single();
+  if (conv) {
+    await addMessage(conv.id, "bot", `WhatsApp message sent (template “${template}”: name ${name}, about ${topic}).`, { whatsapp_template: template });
+    await logEvent(conv, "whatsapp", `WhatsApp message sent to +${to}${reason === "no_reply" ? " (no reply to the emails)" : ""}`);
+  }
+  await logEmail({ to_email: `+${to}`, subject: `WhatsApp: ${topic}`, kind: "whatsapp", step: reason, opportunity_id: opp.id, sent_by: "autopilot" });
+  if (opp.lead_id && reason === "phone_only") {
+    const at = new Date(Date.now() + 2 * DAY).toISOString();
+    await db.from("leads").update({ next_step: `WhatsApp sent. Call ${opp.contact_phone} if no reply`, next_step_at: at, next_step_alerted: false }).eq("id", opp.lead_id);
+  }
+  out.whatsapp = (out.whatsapp ?? 0) + 1;
+  return true;
+}
+
+// phone-only leads and email contacts who never replied (last 60 days) get one WhatsApp message
+async function waOutreach(s: any, k: any, out: any) {
+  if (!s.wa_outreach_on || !String(s.wa_outreach_template ?? "").trim() || !workingHours()) return;
+  let left = Math.max(0, Number(s.wa_daily_limit ?? 20) - (await waSentToday()));
+  if (left <= 0) return;
+  const since = new Date(Date.now() - 60 * DAY).toISOString();
+  const { data: calls } = await db.from("opportunities").select("*").eq("bot_stage", "call").is("wa_sent_at", null).not("contact_phone", "is", null)
+    .gte("created_at", since).order("match_score", { ascending: false }).limit(20);
+  const { data: silent } = await db.from("opportunities").select("*").eq("bot_stage", "waste").like("waste_reason", "No reply after%")
+    .is("wa_sent_at", null).not("contact_phone", "is", null).gte("bot_last_at", since).order("bot_last_at", { ascending: false }).limit(20);
+  const dl = deadline();
+  for (const [opp, reason] of [...(calls ?? []).map((o: any) => [o, "phone_only"] as const), ...(silent ?? []).map((o: any) => [o, "no_reply"] as const)]) {
+    if (left <= 0 || !dl.enough(30000) || out.wa_error) break;
+    if (await stopRequested()) { out.stopped = true; break; }
+    if (await waReach(s, k, opp, reason, out)) left--;
+  }
+}
+
+// ───────────── a fresh email to old non-replies (once) ─────────────
+async function reengage(s: any, k: any, budget: { left: number }, out: any) {
+  const days = Number(s.reengage_days ?? 45);
+  if (!(days > 0) || !workingHours() || budget.left <= 0) return;
+  const { data: opps } = await db.from("opportunities").select("*").eq("bot_stage", "waste").like("waste_reason", "No reply after%")
+    .is("reengaged_at", null).not("conversation_id", "is", null).lt("bot_last_at", new Date(Date.now() - days * DAY).toISOString())
+    .order("match_score", { ascending: false }).limit(10);
+  const dl = deadline();
+  let perRun = Math.min(3, budget.left);
+  for (const opp of opps ?? []) {
+    if (perRun <= 0 || !dl.enough(40000)) break;
+    if (await stopRequested()) { out.stopped = true; break; }
+    const { data: conv } = await db.from("conversations").select("*").eq("id", opp.conversation_id).maybeSingle();
+    const email = String(conv?.contact_email ?? "").toLowerCase();
+    const { data: blocked } = email ? await db.from("do_not_contact").select("email").eq("email", email).maybeSingle() : { data: null };
+    const { data: claimed } = await db.from("opportunities").update({ reengaged_at: new Date().toISOString() }).eq("id", opp.id).is("reengaged_at", null).select("id");
+    if (!claimed?.length || !conv || !EMAIL_RE.test(email) || blocked || conv.outcome === "lead") continue;
+
+    const ctx = ctxFor(s, k, opp, [], [], !!opp.contact_phone, conv.email_token);
+    const mail = reengageEmail(ctx);
+    const subject = reSubject(conv.email_subject ?? opp.title);
+    try {
+      await db.from("conversations").update({ status: "bot", outcome: null }).eq("id", conv.id);
+      const sent = await sendToClient(s, conv, { subject, paragraphs: mail.paragraphs, cta: mail.cta, optOut: true });
+      await addMessage(conv.id, "bot", sent.text, { email: true, subject, reengage: true, via: sent.via });
+      await logEmail({ to_email: email, subject, kind: "autopilot", step: "reengage", opportunity_id: opp.id, sent_by: "autopilot", provider_id: sent.id });
+      // back in the follow-up flow with no follow-ups left: closed again after 7 days if there is still no reply
+      await db.from("opportunities").update({ status: "contacted", bot_stage: "emailed", bot_last_at: new Date().toISOString(), waste_reason: null }).eq("id", opp.id);
+      await logEvent(conv, "followup", `Wrote again after ${days} days with a fresh note`);
+      out.reengaged = (out.reengaged ?? 0) + 1;
+      budget.left--;
+      perRun--;
+    } catch (e) {
+      await db.from("conversations").update({ status: "closed", outcome: "waste" }).eq("id", conv.id);
+      out.errors.push((e as Error).message);
+      break;
+    }
+  }
+}
+
+// ───────────── the client opened the email (Gmail tracking image) ─────────────
+const PIXEL = Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"), (c) => c.charCodeAt(0));
+
+async function emailOpened(token: string) {
+  if (!/^[a-f0-9]{16}$/.test(token)) return;
+  const { data: c } = await plain.from("conversations").select("id, org_id").eq("email_token", token).maybeSingle();
+  if (!c?.org_id) return;
+  await runAsOrg(c.org_id, async () => {
+    const { data: conv } = await db.from("conversations").select("*").eq("id", c.id).maybeSingle();
+    if (!conv?.opportunity_id) return;
+    const { data: opp } = await db.from("opportunities").select("*").eq("id", conv.opportunity_id).maybeSingle();
+    if (!opp || opp.opened_at) return;
+    // mail scanners open emails the moment they arrive: ignore the first 2 minutes
+    if (opp.bot_last_at && Date.now() - new Date(opp.bot_last_at).getTime() < 120000) return;
+    const now = new Date().toISOString();
+    const { data: first } = await db.from("opportunities").update({ opened_at: now }).eq("id", opp.id).is("opened_at", null).select("id");
+    if (!first?.length) return;
+    await db.from("email_log").update({ opened_at: now }).eq("opportunity_id", opp.id).is("opened_at", null);
+    await logEvent(conv, "opened", "Opened the bot's email");
+    const s = await getSettings();
+    if (s.hot_alerts === false || conv.outcome === "lead") return;
+    const who = opp.contact_name || opp.org_name || conv.contact_email;
+    const phone = String(opp.contact_phone ?? "").trim();
+    await alert(s, "info", `👀 ${who} just opened your email`,
+      `${opp.title ?? ""}\n${phone ? `Good moment to call: ${phone}` : "The bot will follow up. You can also reply yourself from Conversations."}`, `/conversations?c=${conv.id}`);
+  });
 }
 
 async function saveLead(conv: any, opp: any, d: Decision, stage: string, k: any) {
@@ -1153,6 +1330,7 @@ async function manualSend(body: any, user: string) {
 
 // ───────────── Connect Gmail ─────────────
 const gmailRedirect = () => `${SUPABASE_URL}/functions/v1/autopilot/gmail_callback`;
+const openPixelUrl = (token: string) => `${SUPABASE_URL}/functions/v1/autopilot/open?c=${token}`;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 async function readSecret(name: string): Promise<string> {
@@ -1379,6 +1557,10 @@ Deno.serve(withCors(async (req) => {
   if (req.method === "GET") {
     const url = new URL(req.url);
     if (url.pathname.endsWith("/gmail_callback")) return await gmailCallback(url);
+    if (url.pathname.endsWith("/open")) {
+      await emailOpened(String(url.searchParams.get("c") ?? "")).catch((e) => console.error("open", e));
+      return new Response(PIXEL, { headers: { "content-type": "image/gif", "cache-control": "no-store, max-age=0" } });
+    }
   }
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {

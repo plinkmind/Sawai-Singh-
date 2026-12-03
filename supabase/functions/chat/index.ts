@@ -537,6 +537,30 @@ async function deliver(conv: any, replies: OutReply[], settings: any) {
   }
 }
 
+// The client answered the WhatsApp message the bot sent from an opportunity
+// deno-lint-ignore no-explicit-any
+async function outreachReplied(conv: any, ev: Incoming) {
+  const { data: fresh } = await db.from("conversations").select("*").eq("id", conv.id).maybeSingle();
+  const c = fresh ?? conv;
+  await db.from("conversations").update({ bot_state: { ...(c.bot_state ?? {}), wa_replied: true } }).eq("id", c.id);
+  const { data: opp } = await db.from("opportunities").select("*").eq("id", c.opportunity_id).maybeSingle();
+  let leadId = c.lead_id ?? opp?.lead_id ?? null;
+  if (!leadId) {
+    const lead = await saveLead(c, null, {
+      name: ev.name || opp?.contact_name || null, phone: ev.phone ? `+${ev.phone}` : opp?.contact_phone ?? null,
+      organization: opp?.org_name ?? null, requirement: opp?.title ?? null, stage: "qualified",
+      notes_append: `Replied on WhatsApp to the bot's message${opp?.url ? `\n${opp.url}` : ""}`,
+    }, "finder");
+    leadId = lead?.id ?? null;
+  } else if (!c.lead_id) {
+    await db.from("conversations").update({ lead_id: leadId }).eq("id", c.id);
+  }
+  if (opp) await db.from("opportunities").update({ status: "contacted", bot_stage: "lead", lead_id: leadId, waste_reason: null }).eq("id", opp.id);
+  await db.from("lead_events").insert({ lead_id: leadId, conversation_id: c.id, opportunity_id: c.opportunity_id, kind: "reply", text: `Replied on WhatsApp: ${ev.text.slice(0, 300)}` });
+  const who = ev.name || opp?.contact_name || opp?.org_name || `+${ev.externalId}`;
+  await db.from("alerts").insert({ kind: "info", title: `💬 ${who} replied on WhatsApp`, body: `${opp?.title ?? ""}\n${ev.text.slice(0, 300)}`, link: `/inbox?c=${c.id}` });
+}
+
 async function handleIncoming(ev: Incoming) {
   const { data: settings } = await db.from("bot_settings").select("*").eq("id", 1).maybeSingle();
   if (settings?.channels_on && settings.channels_on[ev.channel] === false) return { skipped: "channel off" };
@@ -573,6 +597,10 @@ async function handleIncoming(ev: Incoming) {
     if (ev.phone || ev.name) await saveLead(conv, null, extra);
   } else {
     visitorMsg = await processText(conv, ev.text, extra);
+  }
+  // a reply to the bot's WhatsApp outreach → this opportunity is now a lead
+  if (conv.opportunity_id && conv.bot_state?.wa_outreach && !conv.bot_state?.wa_replied) {
+    await outreachReplied(conv, ev).catch((e) => console.error("outreach reply", e));
   }
 
   const { data: botMsgs } = await db.from("messages").select("content, meta, role")

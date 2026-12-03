@@ -8,6 +8,7 @@ export type EmailParts = {
   settings: any; // bot_settings
   cta?: Cta | null;
   optOut?: boolean;
+  pixelUrl?: string | null; // open tracking (Gmail sends)
 };
 
 export const OPT_OUT = 'If this isn\'t relevant for you, just reply "no" and we won\'t write again.';
@@ -54,11 +55,15 @@ export function renderEmail(o: EmailParts): { html: string; text: string } {
       : `<span style="color:#374151">${esc(l)}</span>`
   ).join("<br>");
   const optOut = o.optOut ? `<p style="margin:22px 0 0 0;font-size:12px;color:#9ca3af">${esc(OPT_OUT)}</p>` : "";
+  // a 1×1 image: tells us the email was opened (only for real https addresses)
+  const pixel = o.pixelUrl && /^https:\/\/[^\s"<>]+$/.test(o.pixelUrl)
+    ? `<img src="${esc(o.pixelUrl)}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0">`
+    : "";
 
   const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#ffffff">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff"><tr><td style="padding:24px 16px">
 <table role="presentation" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1f2937">
-${logo}<tr><td>${body}${cta}<p style="margin:18px 0 0 0">Regards,<br>${sigHtml}</p>${optOut}</td></tr>
+${logo}<tr><td>${body}${cta}<p style="margin:18px 0 0 0">Regards,<br>${sigHtml}</p>${optOut}${pixel}</td></tr>
 </table></td></tr></table></body></html>`;
   return { html, text };
 }

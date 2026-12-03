@@ -83,7 +83,7 @@ const firstSentence = (s: string) => {
   const m = t.match(/^.*?[.!?](\s|$)/);
   return (m ? m[0] : t).trim();
 };
-const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
+export const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 const host = (u: string) => {
   try {
     return new URL(u).hostname.replace(/^www\./, "");
@@ -102,7 +102,7 @@ export function signature(settings: any): string {
 }
 
 // ───────────── Emails the bot starts with ─────────────
-const isProspect = (ctx: Ctx) => ctx.opp.kind === "prospect";
+export const isProspect = (ctx: Ctx) => ctx.opp.kind === "prospect";
 
 // A public tender / bid: the buyer needs a bid, not a sales call
 const TENDER_WORDS = /\b(e-?tenders?|tenders?|nit|rfp|rfq|eoi|expression of interest|bids?|bidding|procurement|quotations? invited|gem)\b/i;
@@ -117,24 +117,24 @@ export function isTender(opp: { kind?: string | null; title?: string | null; url
 
 /** The two personal lines the AI may write for a first email. */
 export type Personal = { opening?: string | null; why?: string | null } | null;
-const orgName = (ctx: Ctx) => String(ctx.opp.org || ctx.opp.title || "your organisation").split(" — ")[0].trim();
-const company = (ctx: Ctx) => String(ctx.settings?.company_name || "our company").trim();
-const offerName = (ctx: Ctx) => ctx.offering?.name ?? "our solutions";
+export const orgName = (ctx: Ctx) => String(ctx.opp.org || ctx.opp.title || "your organisation").split(" — ")[0].trim();
+export const company = (ctx: Ctx) => String(ctx.settings?.company_name || "our company").trim();
+export const offerName = (ctx: Ctx) => ctx.offering?.name ?? "our solutions";
 
 // "Dear Ravi," when we know a plausible first name, else "Hello,"
-function greeting(ctx: Ctx): string {
+export function greeting(ctx: Ctx): string {
   const first = String(ctx.opp.contactName ?? "").trim().split(/\s+/)[0];
   return first && /^[A-Za-z][A-Za-z.'-]{1,30}$/.test(first) ? `Dear ${first},` : "Hello,";
 }
 
-function pitchLine(ctx: Ctx): string {
+export function pitchLine(ctx: Ctx): string {
   const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
   if (!desc) return `${company(ctx)} works on ${offerName(ctx)}${ctx.settings?.about ? ` — ${firstSentence(ctx.settings.about)}` : "."}`;
   return desc.toLowerCase().startsWith(company(ctx).toLowerCase()) ? desc : `At ${company(ctx)}, we offer ${offerName(ctx)}: ${desc}`;
 }
 
 // tender / portal titles are often SHOUTED and carry reference numbers: keep them readable
-function cleanTitle(t: string): string {
+export function cleanTitle(t: string): string {
   let s = String(t ?? "").replace(/\s+/g, " ").replace(/\b(tender|bid|nit|rfp|rfq)\s*(no\.?|number)?\s*[:#-]?\s*[A-Z0-9/_-]{6,}\b/gi, "").trim();
   if (s === s.toUpperCase()) s = s.toLowerCase().replace(/(^|\.\s+)\w/g, (c) => c.toUpperCase());
   return s.replace(/^[-–:,\s]+|[-–:,\s]+$/g, "");

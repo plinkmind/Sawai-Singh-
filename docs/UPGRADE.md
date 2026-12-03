@@ -12,6 +12,33 @@ git add -A && git commit -m "Update" && git push        # Vercel redeploys the a
 
 ---
 
+## To version 2.4: more ways to reach clients
+
+1. **Database.** SQL Editor → run `034_reach_more.sql`.
+2. **Functions and app** (chat and autopilot changed):
+   ```bash
+   npm run sync:shared
+   npx --yes supabase functions deploy chat autopilot --no-verify-jwt
+   git add -A && git commit -m "Reach more clients" && git push
+   ```
+3. **Settings → Bot knowledge → Autopilot** shows the new options:
+   - **Alert me when a client opens the email** (on by default). Works for emails sent through Gmail.
+     Opening the bot's email yourself in Gmail → Sent can count as an open, so look at it there only when needed.
+   - **Write once more after (days)**: one fresh email to clients who never replied. 45 is a good start, 0 = off.
+   - **WhatsApp outreach** (off until you switch it on): needs WhatsApp connected in Channels and an approved template.
+4. **Phone-only leads** now get a short **call script** on the lead's Timeline (needs the AI set up).
+5. **Deleted opportunities with a contact** can come back: `supabase/revive-deleted.sql` (Step 1 shows how many, Step 2 brings them back).
+
+### The WhatsApp template (once)
+Meta → WhatsApp Manager → Message templates → Create → category **Marketing**, language **English**, name e.g. `plinkmind_intro`. Body:
+
+> Hello {{1}}, this is PlinkMind. We work on {{2}} and saw that this may be relevant for you. Would you like a short call or some details here? Reply STOP if you'd rather not hear from us.
+
+Meta approves it in minutes to a day. Then type the name in **WhatsApp outreach → template name**, tick the box, Save.
+Each number gets one message only; their reply goes to Inbox, the WhatsApp bot answers, and the opportunity becomes a lead.
+
+---
+
 ## To version 2.2: selling to companies (Settings → Companies)
 
 1. **Database.** SQL Editor → run `032_companies.sql`.

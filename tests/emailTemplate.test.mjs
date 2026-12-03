@@ -32,3 +32,14 @@ test('call-to-action and opt-out appear in both versions', () => {
   assert.ok(/reply "no"/i.test(text));
   assert.ok(/reply &quot;no&quot;/i.test(html));
 });
+
+test('an open-tracking image is added only for a real https address, and never to the plain text', async () => {
+  const { renderEmail } = await import('../supabase/functions/_shared/emailTemplate.ts');
+  const s = { company_name: 'PlinkMind', signer_name: 'Sawai' };
+  const withPx = renderEmail({ paragraphs: ['Hello,', 'Hi.'], settings: s, pixelUrl: 'https://x.supabase.co/functions/v1/autopilot/open?c=0123456789abcdef' });
+  assert.match(withPx.html, /<img src="https:\/\/x\.supabase\.co\/functions\/v1\/autopilot\/open\?c=0123456789abcdef" width="1"/);
+  assert.doesNotMatch(withPx.text, /open\?c=/);
+  const bad = renderEmail({ paragraphs: ['Hello,'], settings: s, pixelUrl: 'javascript:alert(1)' });
+  assert.doesNotMatch(bad.html, /javascript:/);
+  assert.doesNotMatch(renderEmail({ paragraphs: ['Hello,'], settings: s }).html, /width="1"/);
+});
