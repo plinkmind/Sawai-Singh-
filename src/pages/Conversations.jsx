@@ -1,6 +1,6 @@
 // AI Conversations: every conversation the sales agent has, in one place.
 //   Inbox    — replies from prospects and chats from website visitors (the bot answers; you can take over)
-//   Outreach — the follow-up sequences: who is due a message today
+//   (Outreach sequences were replaced by the Autopilot bot)
 import { lazy, Suspense } from 'react';
 
 const Inbox = lazy(() => import('./Inbox'));

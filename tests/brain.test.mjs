@@ -85,3 +85,50 @@ test('the prompt tells the AI the owner facts and the new intents', () => {
   assert.match(sys, /ask_owner/);
   assert.match(sys, /later/);
 });
+
+// ───────────── today's upgrades: tenders, personal first email, brochures ─────────────
+import { isTender, personalPrompt, cleanPersonal } from '../supabase/functions/autopilot/brain.ts';
+
+test('tenders are recognised by kind, words or portal', () => {
+  assert.equal(isTender({ kind: 'tender', title: 'x', url: '' }), true);
+  assert.equal(isTender({ title: 'NIT for supply of VR headsets', url: 'https://x.in' }), true);
+  assert.equal(isTender({ title: 'VR lab', url: 'https://eproc.rajasthan.gov.in/nicgep/app' }), true);
+  assert.equal(isTender({ title: 'Looking for a VR lab vendor', url: 'https://reddit.com/r/x' }), false);
+  assert.equal(isTender({ kind: 'prospect', title: 'Govt School Barmer', url: 'https://school.in' }), false);
+});
+
+test('a tender gets a participation email, not a call request', () => {
+  const m = firstEmail(ctx({ opp: { title: 'E-TENDER FOR SUPPLY OF VR LAB EQUIPMENT', url: 'https://eproc.rajasthan.gov.in/x', kind: 'tender' } }), null);
+  const body = m.paragraphs.join(' ');
+  assert.match(body, /participate/i);
+  assert.match(body, /tender documents|submission/i);
+  assert.ok(!/15-minute call/.test(body));
+});
+
+test('a personal first email uses the AI opening and why-us line', () => {
+  const m = firstEmail(ctx(), { opening: 'I saw that your district is setting up labs in 20 government schools this year.', why: 'We have set up VR labs with teacher training, so schools can start using them from day one.' });
+  assert.equal(m.paragraphs[1], 'I saw that your district is setting up labs in 20 government schools this year.');
+  assert.equal(m.paragraphs[2], 'We have set up VR labs with teacher training, so schools can start using them from day one.');
+});
+
+test('personal lines with prices, links, greetings or flattery are dropped', () => {
+  assert.deepEqual(cleanPersonal({ opening: 'Dear Sir, we are the best.', why: 'Costs only ₹5 lakh, see www.x.com' }), { opening: null, why: null });
+  assert.deepEqual(cleanPersonal('not json'), { opening: null, why: null });
+  const ok = cleanPersonal({ opening: 'Your tender asks for 20 VR headsets with installation in Barmer schools.', why: 'Our VR Lab package covers headsets, content and on-site setup.' });
+  assert.ok(ok.opening && ok.why);
+});
+
+test('the personal prompt gives the AI the facts about them and us, and asks for JSON', () => {
+  const sys = personalPrompt(ctx({ opp: { title: 'VR lab for 20 schools', url: 'https://x.in', summary: 'District wants labs with training', org: 'DEO Barmer' } }));
+  const all = sys.map((m) => m.content).join('\n');
+  assert.match(all, /DEO Barmer/);
+  assert.match(all, /VR Lab/);
+  assert.match(all, /"opening"/);
+});
+
+test('the bot may send an offering\'s brochure link, never other links', () => {
+  const c = ctx({ offerings: [{ id: 'o1', name: 'VR Lab', description: 'VR labs for schools.', link: 'https://drive.google.com/file/d/abc123/view' }] });
+  assert.equal(safeAiReply('Here is our brochure: https://drive.google.com/file/d/abc123/view — shall we talk?', c), true);
+  assert.equal(safeAiReply('See https://evil.example.com/offer for details.', c), false);
+  assert.match(replyPrompt(c, 'Send me details')[0].content, /drive\.google\.com\/file\/d\/abc123/);
+});

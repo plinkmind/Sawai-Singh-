@@ -19,6 +19,8 @@ const BOT_BADGE = {
   talking: { cls: 'bot', text: 'Bot is talking with them' },
   human: { cls: 'warn', text: 'Needs you — open the conversation' },
   waiting_owner: { cls: 'warn', text: 'The bot asked you a question — answer it in Conversations' },
+  call: { cls: 'warn', text: 'Phone only — in Leads with the next step "Call"' },
+  bid: { cls: 'warn', text: 'Tender — in Leads with the bid deadline' },
   later: { cls: 'bot', text: 'Said "not now" — the bot will check back' },
   lead: { cls: 'lead', text: 'Interested — in Leads' },
   no_email: { cls: 'muted', text: 'No email yet — the contact is being looked up; you can also contact them on the source site' },

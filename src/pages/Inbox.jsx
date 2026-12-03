@@ -24,6 +24,7 @@ export default function Inbox() {
   const [sendErr, setSendErr] = useState('');
   const [questions, setQuestions] = useState([]); // the bot's open questions to the team
   const [answer, setAnswer] = useState('');
+  const [saveForAll, setSaveForAll] = useState(true); // the bot learns the answer for every client
   const bottom = useRef(null);
 
   const active = convs.find((c) => c.id === activeId);
@@ -121,7 +122,7 @@ export default function Inbox() {
     setBusy('answer');
     setSendErr('');
     try {
-      await invokeFn('autopilot', { action: 'owner_answer', question_id: openQuestion.id, answer: answer.trim() });
+      await invokeFn('autopilot', { action: 'owner_answer', question_id: openQuestion.id, answer: answer.trim(), save_for_all: saveForAll });
       setAnswer('');
       await loadMessages(activeId);
       loadConvs();
@@ -234,6 +235,10 @@ export default function Inbox() {
                 <div style={{ marginBottom: 8 }}>{openQuestion.question}</div>
                 <textarea rows={3} value={answer} onChange={(e) => setAnswer(e.target.value)} style={{ width: '100%' }}
                   placeholder="Write the facts, e.g. “For 20 schools: ₹48 lakh incl. installation and teacher training, delivery in 6 weeks.” The bot turns it into a polite reply." />
+                <label className="small row" style={{ gap: 6, marginTop: 6, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={saveForAll} onChange={(e) => setSaveForAll(e.target.checked)} />
+                  Also use this answer for every client who asks the same (saved in Bot knowledge → Chatbot → FAQs). Untick for an answer only for this client.
+                </label>
                 <div className="row" style={{ marginTop: 8 }}>
                   <button className="btn primary" disabled={!answer.trim() || !!busy}><Send size={15} /> {busy === 'answer' ? 'Bot is replying…' : 'Send to the bot'}</button>
                   <span className="small muted">The client only ever talks to the bot. Your numbers are used exactly as written.</span>

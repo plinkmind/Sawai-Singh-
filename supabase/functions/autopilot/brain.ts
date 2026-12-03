@@ -103,6 +103,20 @@ export function signature(settings: any): string {
 
 // ───────────── Emails the bot starts with ─────────────
 const isProspect = (ctx: Ctx) => ctx.opp.kind === "prospect";
+
+// A public tender / bid: the buyer needs a bid, not a sales call
+const TENDER_WORDS = /\b(e-?tenders?|tenders?|nit|rfp|rfq|eoi|expression of interest|bids?|bidding|procurement|quotations? invited|gem)\b/i;
+const TENDER_SITES = /(^|\.)(eproc|etender|etenders|tenders?|gem|cppp)\b|gem\.gov\.in|eprocure\.gov\.in|tenderwizard|nprocure/i;
+export function isTender(opp: { kind?: string | null; title?: string | null; url?: string | null }): boolean {
+  if (opp?.kind === "tender") return true;
+  if (opp?.kind === "prospect") return false;
+  let hostName = "";
+  try { hostName = new URL(String(opp?.url ?? "")).hostname; } catch { /* no address */ }
+  return TENDER_WORDS.test(String(opp?.title ?? "")) || TENDER_SITES.test(hostName);
+}
+
+/** The two personal lines the AI may write for a first email. */
+export type Personal = { opening?: string | null; why?: string | null } | null;
 const orgName = (ctx: Ctx) => String(ctx.opp.org || ctx.opp.title || "your organisation").split(" — ")[0].trim();
 const company = (ctx: Ctx) => String(ctx.settings?.company_name || "our company").trim();
 const offerName = (ctx: Ctx) => ctx.offering?.name ?? "our solutions";
@@ -126,8 +140,25 @@ function cleanTitle(t: string): string {
   return s.replace(/^[-–:,\s]+|[-–:,\s]+$/g, "");
 }
 
-export function firstEmail(ctx: Ctx, aiOpening?: string | null): Mail {
+export function firstEmail(ctx: Ctx, personal?: Personal | string | null): Mail {
+  // older callers pass just an opening line
+  const p: Personal = typeof personal === "string" ? { opening: personal } : personal ?? null;
+  const aiOpening = p?.opening ?? null;
+  const why = p?.why?.trim() || null;
   const cta = { label: "Pick a call time", url: ctx.bookingLink };
+  if (isTender(ctx.opp) && !isProspect(ctx)) {
+    const title = short(cleanTitle(ctx.opp.title ?? ""), 90);
+    return {
+      subject: short(`Participation: ${title}`, 88),
+      paragraphs: [
+        greeting(ctx),
+        aiOpening?.trim() || `${company(ctx)} would like to participate in your tender “${title}”.`,
+        why || pitchLine(ctx),
+        "Could you please confirm the submission process and share the tender documents, and any pre-bid meeting details? We would be glad to answer technical questions before the bid.",
+      ],
+      cta: { label: "Talk to our team", url: ctx.bookingLink },
+    };
+  }
   if (isProspect(ctx)) {
     const org = orgName(ctx);
     return {
@@ -135,7 +166,7 @@ export function firstEmail(ctx: Ctx, aiOpening?: string | null): Mail {
       paragraphs: [
         greeting(ctx),
         aiOpening?.trim() || `I'm reaching out because ${org} looks like a good fit for ${offerName(ctx)}.`,
-        pitchLine(ctx),
+        why || pitchLine(ctx),
         `Would a short 15-minute call be useful to see whether this fits ${org}? You can reply with a convenient time, or pick a slot below.`,
       ],
       cta,
@@ -148,7 +179,7 @@ export function firstEmail(ctx: Ctx, aiOpening?: string | null): Mail {
     paragraphs: [
       greeting(ctx),
       aiOpening?.trim() || `I came across your requirement for “${title}”${where ? ` on ${where}` : ""} and wanted to reach out, as this is exactly the kind of work we do.`,
-      pitchLine(ctx),
+      why || pitchLine(ctx),
       "Would you be open to a short 15-minute call to understand your requirement? You can reply with a convenient time, or pick a slot below.",
     ],
     cta,
@@ -217,6 +248,49 @@ export function cleanOpening(s: string | null | undefined): string | null {
   if (t.length < 20 || t.length > 400) return null;
   if (/https?:\/\/|www\.|₹|\brs\.?\s?\d|\binr\b|\$\s?\d|^(hi|hello|dear)\b/i.test(t)) return null;
   return t;
+}
+
+// The AI writes two personal lines for the first email from what we know about them and about us.
+export function personalPrompt(ctx: Ctx): ChatMsg[] {
+  const s = ctx.settings ?? {};
+  const off = ctx.offering ?? {};
+  const them = [
+    `Organisation: ${orgName(ctx)}`,
+    `${isProspect(ctx) ? "What they do (from their website)" : isTender(ctx.opp) ? "Their tender" : "What they asked for"}: ${ctx.opp.title}`,
+    ctx.opp.summary ? `Details: ${short(String(ctx.opp.summary), 900)}` : "",
+    ctx.opp.contactName ? `Contact person: ${ctx.opp.contactName}` : "",
+  ].filter(Boolean).join("\n");
+  const us = [
+    `Company: ${company(ctx)}${s.about ? ` — ${short(String(s.about), 300)}` : ""}`,
+    `Matching offering: ${off.name ?? "our solutions"}${off.description ? ` — ${short(String(off.description), 300)}` : ""}`,
+    off.use_cases ? `Use cases: ${short(String(off.use_cases), 200)}` : "",
+  ].filter(Boolean).join("\n");
+  return [
+    {
+      role: "system",
+      content: [
+        `You write two short lines for the first email from ${company(ctx)} to a potential client.`,
+        "\"opening\": one sentence (max 35 words) about THEM: their specific need, project or work, from the facts given.",
+        "\"why\": one sentence (max 40 words) on why our offering fits that need, using only facts about us given below.",
+        "Rules: plain text; no greeting, no signature, no links, no prices, no numbers that are not in the facts, no promises, no flattery, no invented clients or awards.",
+        "Write in English unless their text is clearly in Hindi.",
+        'Answer ONLY with JSON: {"opening":"...","why":"..."}',
+      ].join("\n"),
+    },
+    { role: "user", content: `ABOUT THEM\n${them}\n\nABOUT US\n${us}` },
+  ];
+}
+
+const FLATTERY = /\b(best|leading|world-?class|premier|number one|no\.? ?1|unmatched|top-notch|cutting-edge|amazing|great work|impressive)\b/i;
+
+/** Keeps only safe personal lines (each checked like the opening line, plus no flattery). */
+export function cleanPersonal(raw: any): { opening: string | null; why: string | null } {
+  if (!raw || typeof raw !== "object") return { opening: null, why: null };
+  const one = (v: unknown, max: number) => {
+    const t = cleanOpening(String(v ?? ""));
+    return t && t.split(/\s+/).length <= max && !FLATTERY.test(t) ? t : null;
+  };
+  return { opening: one(raw.opening, 45), why: one(raw.why, 50) };
 }
 
 // ───────────── Understanding a reply with simple rules ─────────────
@@ -312,9 +386,9 @@ export function replyPrompt(ctx: Ctx, newReply: string): ChatMsg[] {
   const s = ctx.settings ?? {};
   const offerings = ctx.offerings.slice(0, 12).map((o) =>
     `- ${o.name}${o.category ? ` (${o.category})` : ""}: ${short(String(o.description ?? ""), 300)}` +
-    `${o.use_cases ? ` Uses: ${short(String(o.use_cases), 200)}.` : ""}${o.price_range ? ` Price: ${o.price_range}.` : ""}`
+    `${o.use_cases ? ` Uses: ${short(String(o.use_cases), 200)}.` : ""}${o.price_range ? ` Price: ${o.price_range}.` : ""}${o.link ? ` Brochure/details link: ${o.link}` : ""}`
   ).join("\n");
-  const faqs = ctx.faqs.slice(0, 25).map((f) => `Q: ${f.question}\nA: ${short(String(f.answer ?? ""), 300)}`).join("\n");
+  const faqs = ctx.faqs.slice(0, 40).map((f) => `Q: ${f.question}\nA: ${short(String(f.answer ?? ""), 300)}`).join("\n");
   const facts = (ctx.ownerFacts ?? []).slice(-15).map((f) => `- ${short(String(f), 500)}`).join("\n");
   const signer = s.signer_name || s.bot_signature || "the sales team";
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -339,6 +413,7 @@ export function replyPrompt(ctx: Ctx, newReply: string): ChatMsg[] {
     "",
     "RULES:",
     "- Only use facts from OUR OFFERINGS, FAQS and FACTS CONFIRMED BY OUR TEAM. Never invent prices, discounts, delivery dates, client names, certifications or promises.",
+    "- When they ask for details, a brochure, a catalogue or a presentation, share the offering's Brochure/details link exactly as written (if it has one). Never write any other link.",
     "- If they ask something those facts don't answer (an exact price for their case, custom specs, a discount, legal or payment terms, documents), set intent \"ask_owner\", put their exact question in \"question_for_team\", and reply with one short line saying you'll confirm with the team and get back today. Do not guess.",
     "- If they say not now / later / next month / after some event, set intent \"later\", thank them, and ask when to check back. Put the date or period they mention in requested_time.",
     "- If they clearly picked one of the free times, set intent \"book\" and slot to its number (1-3).",
@@ -363,7 +438,7 @@ export function safeAiReply(reply: string, ctx: Ctx): boolean {
   const r = String(reply ?? "").trim();
   if (r.length < 15 || r.length > 1800) return false;
   const known = [
-    ...ctx.offerings.map((o) => `${o.price_range ?? ""} ${o.description ?? ""}`),
+    ...ctx.offerings.map((o) => `${o.price_range ?? ""} ${o.description ?? ""} ${o.link ?? ""}`),
     ...ctx.faqs.map((f) => f.answer ?? ""),
     ...(ctx.ownerFacts ?? []),
   ].join(" ").toLowerCase();
@@ -376,7 +451,11 @@ export function safeAiReply(reply: string, ctx: Ctx): boolean {
   }
   const site = String(ctx.settings?.website ?? "").replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase();
   const links = r.match(/https?:\/\/[^\s)]+|www\.[^\s)]+/gi) ?? [];
-  if (links.some((l) => !(site && l.toLowerCase().includes(site)) && !ctx.bookingLink.startsWith(l.replace(/[.,]$/, "")))) return false;
+  const knownLink = (l: string) => {
+    const clean = l.replace(/[.,;:!?)]+$/, "").toLowerCase();
+    return clean.length > 12 && known.includes(clean);
+  };
+  if (links.some((l) => !(site && l.toLowerCase().includes(site)) && !ctx.bookingLink.startsWith(l.replace(/[.,]$/, "")) && !knownLink(l))) return false;
   return true;
 }
 

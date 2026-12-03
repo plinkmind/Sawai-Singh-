@@ -38,7 +38,7 @@ import {
   addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar, type ProposalDraft, type Temp,
 } from "./extras.ts";
 import {
-  cleanOpening, type Ctx, decide, type Decision, firstEmail, followupEmail, holdingReply, newPartOfReply, openingPrompt, ownerAnswerPrompt,
+  cleanPersonal, type Ctx, decide, type Decision, firstEmail, followupEmail, holdingReply, isTender, newPartOfReply, ownerAnswerPrompt, personalPrompt,
   replyPrompt, ruleReply, safeAiReply, type Slot, slotList,
 } from "./brain.ts";
 import { authUrl, exchangeCode, type Gmail, GmailAuthError, gmailClient, headerOf, messageText, plainAddress } from "./gmail.ts";
@@ -80,7 +80,7 @@ async function getSettings(): Promise<any> {
 async function loadKnowledge() {
   const [o, f] = await Promise.all([
     db.from("offerings").select("*").eq("active", true).order("created_at"),
-    db.from("faqs").select("question, answer").order("created_at").limit(100),
+    db.from("faqs").select("question, answer").order("created_at", { ascending: false }).limit(60), // newest first: what the bot learned lately
   ]);
   return { offerings: o.data ?? [], faqs: f.data ?? [] };
 }
@@ -318,8 +318,7 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
   for (const opp of opps ?? []) {
     const email = String(opp.contact_email ?? "").trim().toLowerCase();
     if (!EMAIL_RE.test(email)) {
-      await db.from("opportunities").update({ bot_stage: "no_email" }).eq("id", opp.id);
-      out.no_email++;
+      await noEmailOpportunity(s, k, opp, out);
       continue;
     }
     // organisations from the Client Finder: only checked (verified) addresses are emailed by the bot
@@ -351,15 +350,16 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
 
     const token = token16();
     const ctx = ctxFor(s, k, opp, [], [], !!opp.contact_phone, token);
-    let opening: string | null = null;
+    // the AI writes two personal lines (about them, and why we fit); anything unsafe is dropped
+    let personal: { opening: string | null; why: string | null } | null = null;
     if (ai) {
       try {
-        opening = cleanOpening(await aiChat(ai, openingPrompt(ctx), { maxTokens: 120, timeoutMs: 30000 }));
+        personal = cleanPersonal(parseJsonLoose(await aiChat(ai, personalPrompt(ctx), { json: true, maxTokens: 260, timeoutMs: 30000 })));
       } catch (e) {
         out.ai_error = (e as Error).message;
       }
     }
-    const mail = firstEmail(ctx, opening);
+    const mail = firstEmail(ctx, personal);
 
     const { data: conv, error: convErr } = await db.from("conversations").insert({
       visitor_id: `email-${token}`, channel: "email", status: "bot", opportunity_id: opp.id, contact_email: email,
@@ -379,6 +379,8 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
       await logEvent(conv, "emailed", `First email sent: “${mail.subject}”`);
       const now = new Date(Date.now()).toISOString();
       await db.from("opportunities").update({ status: "contacted", bot_stage: "emailed", conversation_id: conv.id, sent_at: now, bot_last_at: now, followups: 0 }).eq("id", opp.id);
+      // a tender is worth a bid whether or not they reply: it goes to Leads now, with the bid deadline
+      if (isTender(opp)) await tenderLead(s, k, opp, conv, out);
       out.emailed++;
       perRun--;
       budget.left--;
@@ -524,10 +526,14 @@ async function run() {
   await ownerReminders(s, out);
   if (out.working_hours) await contactNew(s, k, ai, budget, out);
   else {
-    // outside working hours: still mark the ones without an email, so the team sees them
-    const { data } = await db.from("opportunities").update({ bot_stage: "no_email" })
-      .eq("status", "new").is("bot_stage", null).is("contact_email", null).gte("match_score", Number(s.autopilot_min_score ?? 50)).select("id");
-    out.no_email += data?.length ?? 0;
+    // outside working hours: the ones without an email still become calls / bids or are marked, so the team sees them
+    const { data } = await db.from("opportunities").select("*")
+      .eq("status", "new").is("bot_stage", null).is("contact_email", null).gte("match_score", Number(s.autopilot_min_score ?? 50)).limit(40);
+    for (const opp of data ?? []) await noEmailOpportunity(s, k, opp, out);
+  }
+  if (out.to_call) {
+    await alert(s, "info", `📞 ${out.to_call} new lead${out.to_call === 1 ? "" : "s"} to call`,
+      "These opportunities have a phone number but no email, so the bot can't write to them. They are in Leads with the next step \"Call\".", "/leads", true);
   }
   out.daily_left = budget.left;
 
@@ -543,6 +549,79 @@ async function run() {
 }
 
 // ───────────── leads & calls ─────────────
+// ───────────── leads that don't wait for a reply ─────────────
+const DAY = 86400000;
+
+// a lead straight from an opportunity (no email conversation): phone-only, or a tender without an email
+async function leadFromOpportunity(k: any, opp: any, nextStep: string, nextAt: string, stage = "new") {
+  if (opp.lead_id) {
+    await db.from("leads").update({ next_step: nextStep, next_step_at: nextAt, next_step_alerted: false }).eq("id", opp.lead_id);
+    return opp.lead_id as string;
+  }
+  const off = k.offerings.find((o: any) => o.id === opp.offering_id);
+  const { data, error } = await db.from("leads").insert({
+    name: opp.contact_name ?? null, organization: opp.org_name ?? null, phone: opp.contact_phone ?? null, email: opp.contact_email ?? null,
+    stage, score: Math.min(100, Math.max(50, Number(opp.match_score ?? 50))), offering_id: opp.offering_id ?? null, interest: off?.name ?? null,
+    requirement: opp.title ?? null, source: "finder", next_step: nextStep, next_step_at: nextAt, next_step_alerted: false,
+    notes: [`Opportunity: ${opp.title ?? ""}`, opp.url].filter(Boolean).join("\n"),
+  }).select("id").single();
+  if (error) throw error;
+  await db.from("opportunities").update({ lead_id: data.id }).eq("id", opp.id);
+  return data.id as string;
+}
+
+// the bid deadline as a next step (2 days before it, so there is time to prepare)
+function bidStep(opp: any): { text: string; at: string } {
+  const due = opp.deadline ? new Date(opp.deadline).getTime() : NaN;
+  if (Number.isFinite(due) && due > Date.now()) {
+    return { text: `Submit bid by ${fmtIST(due)}`, at: new Date(Math.max(Date.now(), due - 2 * DAY)).toISOString() };
+  }
+  return { text: "Check the tender documents and submit a bid", at: new Date(Date.now() + DAY).toISOString() };
+}
+
+async function tenderLead(s: any, k: any, opp: any, conv: any | null, out: any) {
+  try {
+    const step = bidStep(opp);
+    const leadId = await leadFromOpportunity(k, opp, step.text, step.at, "qualified");
+    if (conv) {
+      await db.from("conversations").update({ lead_id: leadId }).eq("id", conv.id);
+      conv.lead_id = leadId;
+      await db.from("lead_events").update({ lead_id: leadId }).eq("conversation_id", conv.id).is("lead_id", null);
+    }
+    await db.from("lead_events").insert({ lead_id: leadId, opportunity_id: opp.id, conversation_id: conv?.id ?? null, kind: "lead", text: `Tender: ${step.text}` });
+    await alert(s, "info", `📄 Tender to bid on: ${String(opp.title ?? "").slice(0, 80)}`,
+      `${step.text}.${conv ? " The bot also wrote to them for the tender documents." : " There is no email to write to."}\n${opp.url ?? ""}`, "/leads", true);
+    out.tenders = (out.tenders ?? 0) + 1;
+  } catch (e) {
+    out.errors.push(`Tender lead: ${(e as Error).message}`);
+  }
+}
+
+// no email: a phone number → a lead to call; a tender → a lead to bid; otherwise wait for an email to be found
+async function noEmailOpportunity(s: any, k: any, opp: any, out: any) {
+  const phone = String(opp.contact_phone ?? "").trim();
+  if (isTender(opp)) {
+    await db.from("opportunities").update({ bot_stage: "bid" }).eq("id", opp.id).is("bot_stage", null);
+    await tenderLead(s, k, opp, null, out);
+    return;
+  }
+  if (phone) {
+    const { data: claimed } = await db.from("opportunities").update({ bot_stage: "call" }).eq("id", opp.id).is("bot_stage", null).select("id");
+    if (!claimed?.length) return;
+    try {
+      const leadId = await leadFromOpportunity(k, opp, `Call ${phone}`, new Date(Date.now()).toISOString());
+      await db.from("lead_events").insert({ lead_id: leadId, opportunity_id: opp.id, kind: "lead", text: `No email, only a phone number: call ${phone}` });
+      out.to_call = (out.to_call ?? 0) + 1;
+    } catch (e) {
+      await db.from("opportunities").update({ bot_stage: null }).eq("id", opp.id);
+      out.errors.push(`Call lead: ${(e as Error).message}`);
+    }
+    return;
+  }
+  await db.from("opportunities").update({ bot_stage: "no_email" }).eq("id", opp.id).is("bot_stage", null);
+  out.no_email++;
+}
+
 async function saveLead(conv: any, opp: any, d: Decision, stage: string, k: any) {
   const leadId = conv.lead_id ?? opp?.lead_id ?? null;
   const { data: existing } = leadId ? await db.from("leads").select("*").eq("id", leadId).maybeSingle() : { data: null };
@@ -885,8 +964,14 @@ async function ownerAnswer(body: any, user: string) {
   }
   if (opp?.bot_stage === "waiting_owner") await db.from("opportunities").update({ bot_stage: "talking", bot_last_at: new Date(Date.now()).toISOString() }).eq("id", opp.id);
   await logEvent(conv, "owner_answered", `${user} answered: ${answer.slice(0, 300)}`);
+  // the bot learns: the same question from any client gets this answer from now on
+  let saved = false;
+  if (body.save_for_all === true) {
+    const { error: fe } = await db.from("faqs").insert({ question: String(q.question).slice(0, 500), answer });
+    saved = !fe;
+  }
   await db.from("alerts").update({ read: true }).eq("link", `/conversations?c=${conv.id}`).eq("read", false).then(() => {}, () => {});
-  return { ok: true, sent: reply, by };
+  return { ok: true, sent: reply, by, saved_as_faq: saved };
 }
 
 // ───────────── read new Gmail replies (every 3 minutes) ─────────────
