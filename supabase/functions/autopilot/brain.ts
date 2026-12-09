@@ -115,25 +115,33 @@ export function isTender(opp: { kind?: string | null; title?: string | null; url
   return TENDER_WORDS.test(String(opp?.title ?? "")) || TENDER_SITES.test(hostName);
 }
 
-/** The two personal lines the AI may write for a first email. */
-export type Personal = { opening?: string | null; why?: string | null } | null;
+/** What the AI says before a first email: is this a real buyer, and two short personal lines. */
+export type Personal = { opening?: string | null; why?: string | null; buyer?: boolean | null; fit?: number | null; reason?: string | null } | null;
 export const orgName = (ctx: Ctx) => String(ctx.opp.org || ctx.opp.title || "your organisation").split(" — ")[0].trim();
 export const company = (ctx: Ctx) => String(ctx.settings?.company_name || "our company").trim();
 export const offerName = (ctx: Ctx) => ctx.offering?.name ?? "our solutions";
-// the email button: "Chat with <your chatbot's name>" (Bot knowledge → "Bot signs emails as")
+// the email button opens the chatbot: "Chat with <your chatbot's name>" (Bot knowledge → "Bot signs emails as")
 export const botName = (ctx: Ctx) => short(String(ctx.settings?.bot_signature ?? "").trim() || `${company(ctx)} Assistant`, 40);
 export const chatCta = (ctx: Ctx) => ({ label: `Chat with ${botName(ctx)}`, url: ctx.bookingLink });
 
-// "Dear Ravi," when we know a plausible first name, else "Hello,"
+// "Dear Ravi," when we know a plausible first name, else "Dear Sir/Madam,"
 export function greeting(ctx: Ctx): string {
   const first = String(ctx.opp.contactName ?? "").trim().split(/\s+/)[0];
-  return first && /^[A-Za-z][A-Za-z.'-]{1,30}$/.test(first) ? `Dear ${first},` : "Hello,";
+  if (!first || !/^[A-Za-z][A-Za-z.'-]{1,30}$/.test(first) || /^(sir|madam|team|admin|info|sales|the|mr|mrs|ms|dr|shri|smt)\.?$/i.test(first)) return "Dear Sir/Madam,";
+  return `Dear ${first.charAt(0).toUpperCase()}${first.slice(1)},`;
 }
 
+// One short sentence on what we do ("PlinkMind provides …"), never a brochure-length "At X, we offer <name>: <description>".
 export function pitchLine(ctx: Ctx): string {
-  const desc = ctx.offering?.description ? firstSentence(ctx.offering.description) : "";
-  if (!desc) return `${company(ctx)} works on ${offerName(ctx)}${ctx.settings?.about ? ` — ${firstSentence(ctx.settings.about)}` : "."}`;
-  return desc.toLowerCase().startsWith(company(ctx).toLowerCase()) ? desc : `At ${company(ctx)}, we offer ${offerName(ctx)}: ${desc}`;
+  const words = (t: string, n: number) => {
+    const w = t.split(/\s+/);
+    return w.length > n ? `${w.slice(0, n).join(" ").replace(/[,;:–-]+$/, "")}.` : t;
+  };
+  const desc = ctx.offering?.description ? words(firstSentence(ctx.offering.description), 28) : "";
+  const text = desc || (ctx.settings?.about ? words(firstSentence(ctx.settings.about), 28) : "");
+  if (!text) return `${company(ctx)} provides ${offerName(ctx)}.`;
+  if (/^(we|our)\b/i.test(text) || text.toLowerCase().startsWith(company(ctx).toLowerCase())) return text;
+  return `${company(ctx)} provides ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
 }
 
 // tender / portal titles are often SHOUTED and carry reference numbers: keep them readable
@@ -143,74 +151,66 @@ export function cleanTitle(t: string): string {
   return s.replace(/^[-–:,\s]+|[-–:,\s]+$/g, "");
 }
 
+// Short emails get answers: a personal line about them, one line on why we fit, one clear ask and the
+// chat button (about 60–80 words). The AI writes the two personal lines when it is connected.
 export function firstEmail(ctx: Ctx, personal?: Personal | string | null): Mail {
   // older callers pass just an opening line
   const p: Personal = typeof personal === "string" ? { opening: personal } : personal ?? null;
-  const aiOpening = p?.opening ?? null;
-  const why = p?.why?.trim() || null;
+  const opening = p?.opening?.trim() || null;
+  const why = p?.why?.trim() || pitchLine(ctx);
   const cta = chatCta(ctx);
   if (isTender(ctx.opp) && !isProspect(ctx)) {
-    const title = short(cleanTitle(ctx.opp.title ?? ""), 90);
+    const title = short(cleanTitle(ctx.opp.title ?? ""), 80);
     return {
-      subject: short(`Participation: ${title}`, 88),
+      subject: short(`Participation: ${title}`, 70),
       paragraphs: [
         greeting(ctx),
-        aiOpening?.trim() || `${company(ctx)} would like to participate in your tender “${title}”.`,
-        why || pitchLine(ctx),
-        "Could you please confirm the submission process and share the tender documents, and any pre-bid meeting details? We would be glad to answer technical questions before the bid.",
+        opening || `We would like to participate in your tender for “${title}”.`,
+        why,
+        "Could you share the tender documents and the submission process? We're happy to clarify anything technical before the bid.",
       ],
-      cta: chatCta(ctx),
+      cta,
     };
   }
   if (isProspect(ctx)) {
     const org = orgName(ctx);
     return {
-      subject: short(`${offerName(ctx)} for ${org}`, 80),
+      subject: short(`${offerName(ctx)} for ${org}`, 60),
       paragraphs: [
         greeting(ctx),
-        aiOpening?.trim() || `I'm reaching out because ${org} looks like a good fit for ${offerName(ctx)}.`,
-        why || pitchLine(ctx),
-        `Would a short 15-minute call be useful to see whether this fits ${org}? You can reply with a convenient time, or pick a slot below.`,
+        opening || `I'm reaching out because ${org} could benefit from ${offerName(ctx)}.`,
+        why,
+        "Would a quick 10-minute call be useful? Just reply, or tap the button below to ask our assistant anything and pick a time.",
       ],
       cta,
     };
   }
-  const title = short(cleanTitle(ctx.opp.title ?? ""), 90);
+  const title = short(cleanTitle(ctx.opp.title ?? ""), 80);
   const where = host(ctx.opp.url);
   return {
-    subject: short(`${title} — ${company(ctx)}`, 88),
+    subject: short(`Re: ${title}`, 70),
     paragraphs: [
       greeting(ctx),
-      aiOpening?.trim() || `I came across your requirement for “${title}”${where ? ` on ${where}` : ""} and wanted to reach out, as this is exactly the kind of work we do.`,
-      why || pitchLine(ctx),
-      "Would you be open to a short 15-minute call to understand your requirement? You can reply with a convenient time, or pick a slot below.",
+      opening || `I saw your requirement for “${title}”${where ? ` on ${where}` : ""}, and this is exactly what we do.`,
+      why,
+      "Would a quick 10-minute call help? Just reply, or tap the button below to ask our assistant anything and pick a time.",
     ],
     cta,
   };
 }
 
-/** Follow-up n (1 = day 3, 2 = day 7, 3 = day 14, the last one). Sent into the same thread. */
+// Follow-ups: short, each with a different reason to reply; the last one closes politely.
 export function followupEmail(ctx: Ctx, n: number): Mail {
-  const about = isProspect(ctx) ? `${offerName(ctx)} for ${orgName(ctx)}` : `“${short(cleanTitle(ctx.opp.title ?? ""), 90)}”`;
+  const about = isProspect(ctx) ? `${offerName(ctx)} for ${orgName(ctx)}` : `“${short(cleanTitle(ctx.opp.title ?? ""), 70)}”`;
   const cta = chatCta(ctx);
   const paragraphs = n <= 1
-    ? [
-      "Hello,",
-      `I wanted to follow up on my note about ${about}. If it's still open, a quick 15-minute call is usually enough to see whether we're a good fit, and I'm happy to work around your schedule.`,
-    ]
+    ? [greeting(ctx), `Just following up on my note about ${about}. Is this still on your list? A one-line reply either way helps.`]
     : n === 2
-    ? [
-      "Hello,",
-      `In case it helps with ${about}: ${pitchLine(ctx)}`,
-      "If someone else in your team looks after this, I'd be grateful if you could point me to them.",
-    ]
-    : [
-      "Hello,",
-      `I don't want to fill your inbox, so this will be my last note about ${about}.`,
-      "If it comes up again, just reply to this email and we'll pick it up from there.",
-    ];
+    ? [greeting(ctx), `In case it helps: ${pitchLine(ctx)}`, "If someone else in your team handles this, could you point me to them?"]
+    : [greeting(ctx), `I won't keep writing about ${about}, so this is my last note.`, "If it comes up again, just reply and we'll pick it up from there."];
   return { subject: "", paragraphs, cta: n >= 3 ? null : cta };
 }
+
 
 // The AI writes only the personal opening line of the first email; the rest is fixed text.
 export function openingPrompt(ctx: Ctx): ChatMsg[] {
@@ -253,7 +253,9 @@ export function cleanOpening(s: string | null | undefined): string | null {
   return t;
 }
 
-// The AI writes two personal lines for the first email from what we know about them and about us.
+// Before a first email the AI acts as sales manager: is this a real BUYER for us? Then it writes two short lines.
+// A "no" (a competitor, a seller of the same thing, a job post, news, a portal, an unrelated business) means
+// no email: fewer, better-aimed emails get far more replies and keep the sending domain out of spam.
 export function personalPrompt(ctx: Ctx): ChatMsg[] {
   const s = ctx.settings ?? {};
   const off = ctx.offering ?? {};
@@ -261,39 +263,82 @@ export function personalPrompt(ctx: Ctx): ChatMsg[] {
     `Organisation: ${orgName(ctx)}`,
     `${isProspect(ctx) ? "What they do (from their website)" : isTender(ctx.opp) ? "Their tender" : "What they asked for"}: ${ctx.opp.title}`,
     ctx.opp.summary ? `Details: ${short(String(ctx.opp.summary), 900)}` : "",
+    ctx.opp.url ? `Found at: ${ctx.opp.url}` : "",
     ctx.opp.contactName ? `Contact person: ${ctx.opp.contactName}` : "",
   ].filter(Boolean).join("\n");
   const us = [
     `Company: ${company(ctx)}${s.about ? ` — ${short(String(s.about), 300)}` : ""}`,
     `Matching offering: ${off.name ?? "our solutions"}${off.description ? ` — ${short(String(off.description), 300)}` : ""}`,
+    off.target_customers ? `Who buys it: ${short(String(off.target_customers), 200)}` : "",
     off.use_cases ? `Use cases: ${short(String(off.use_cases), 200)}` : "",
   ].filter(Boolean).join("\n");
   return [
     {
       role: "system",
       content: [
-        `You write two short lines for the first email from ${company(ctx)} to a potential client.`,
-        "\"opening\": one sentence (max 35 words) about THEM: their specific need, project or work, from the facts given.",
-        "\"why\": one sentence (max 40 words) on why our offering fits that need, using only facts about us given below.",
-        "Rules: plain text; no greeting, no signature, no links, no prices, no numbers that are not in the facts, no promises, no flattery, no invented clients or awards.",
-        "Write in English unless their text is clearly in Hindi.",
-        'Answer ONLY with JSON: {"opening":"...","why":"..."}',
+        `You are the sales manager of ${company(ctx)}. First decide if this organisation is a real potential BUYER of our offering, then write two short lines for our first email to them.`,
+        "\"buyer\": true only if they would plausibly pay for our offering themselves. false for: a competitor or a seller of the same thing, a job or career post, a news article, a directory, portal or marketplace listing, or a business with no realistic use for it.",
+        "\"fit\": 0-100, how likely they need it now. \"reason\": one short sentence why.",
+        "\"opening\": one sentence (max 25 words) about THEM: their specific need, project or work, from the facts given.",
+        "\"why\": one sentence (max 25 words) on the concrete result our offering gives them, using only facts about us.",
+        "Rules: plain, warm, professional English (Hindi only if their text is in Hindi); no greeting, no signature, no links, no prices, no numbers that are not in the facts, no promises, no flattery, no invented clients or awards.",
+        'Answer ONLY with JSON: {"buyer":true,"fit":0,"reason":"...","opening":"...","why":"..."}',
       ].join("\n"),
     },
     { role: "user", content: `ABOUT THEM\n${them}\n\nABOUT US\n${us}` },
   ];
 }
 
+
 const FLATTERY = /\b(best|leading|world-?class|premier|number one|no\.? ?1|unmatched|top-notch|cutting-edge|amazing|great work|impressive)\b/i;
 
-/** Keeps only safe personal lines (each checked like the opening line, plus no flattery). */
-export function cleanPersonal(raw: any): { opening: string | null; why: string | null } {
-  if (!raw || typeof raw !== "object") return { opening: null, why: null };
+/** Keeps only safe personal lines (each checked like the opening line, plus no flattery), and the buyer verdict. */
+export function cleanPersonal(raw: any): { opening: string | null; why: string | null; buyer: boolean | null; fit: number | null; reason: string | null } {
+  if (!raw || typeof raw !== "object") return { opening: null, why: null, buyer: null, fit: null, reason: null };
   const one = (v: unknown, max: number) => {
     const t = cleanOpening(String(v ?? ""));
     return t && t.split(/\s+/).length <= max && !FLATTERY.test(t) ? t : null;
   };
-  return { opening: one(raw.opening, 45), why: one(raw.why, 50) };
+  const fit = raw.fit === null || raw.fit === undefined || raw.fit === "" ? NaN : Number(raw.fit);
+  const buyer = raw.buyer === true || raw.buyer === "true" ? true : raw.buyer === false || raw.buyer === "false" ? false : null;
+  return {
+    opening: one(raw.opening, 35),
+    why: one(raw.why, 35),
+    buyer,
+    fit: Number.isFinite(fit) ? Math.max(0, Math.min(100, Math.round(fit))) : null,
+    reason: String(raw.reason ?? "").replace(/\s+/g, " ").trim().slice(0, 200) || null,
+  };
+}
+
+/** The AI's verdict: email this one? No verdict (no AI connected, bad answer) → yes; the match % already decided. */
+export function worthEmailing(p: Personal, minFit = 40): { ok: boolean; why: string } {
+  if (minFit <= 0 || !p || p.buyer === null || p.buyer === undefined) return { ok: true, why: "" }; // 0 = check off
+  if (p.buyer === false) return { ok: false, why: `Not a likely buyer${p.reason ? `: ${p.reason}` : ""}` };
+  if (typeof p.fit === "number" && p.fit < minFit) return { ok: false, why: `Weak fit (${p.fit}%)${p.reason ? `: ${p.reason}` : ""}` };
+  return { ok: true, why: "" };
+}
+
+// Addresses that never reach a buyer: system and department inboxes, and the portal or site the requirement was on.
+const SYSTEM_INBOX = /^(no-?reply|do-?not-?reply|donotreply|mailer-daemon|postmaster|bounces?|unsubscribe)([._+-].*)?$/i;
+const DEPT_INBOX = /^(webmaster|hostmaster|abuse|privacy|gdpr|dpo|newsletters?|press|media|jobs?|careers?|hr|recruit(ment|ing|er)?|hiring|resumes?|cv|billing|invoices?|payments?|accounts?payable|legal|compliance|security|grievance|rti|complaints?)([._+-].*)?$/i;
+const PORTALS = /(^|\.)(gem\.gov\.in|eprocure\.gov\.in|cppp\.gov\.in|nprocure\.com|tenderwizard\.com|tendertiger\.com|tenderdetail\.com|tender247\.com|bidassist\.com|indiamart\.com|justdial\.com|tradeindia\.com|sulekha\.com|freelancer\.(com|in)|upwork\.com|fiverr\.com|guru\.com|naukri\.com|indeed\.(com|co\.in)|linkedin\.com|shiksha\.com|collegedunia\.com)$/i;
+
+/** Why this address can't reach the buyer, or null when it looks like a real person or team at the buyer. */
+export function contactProblem(email: string, opp: { url?: string | null; kind?: string | null }): string | null {
+  const e = String(email ?? "").trim().toLowerCase();
+  const at = e.lastIndexOf("@");
+  const local = at > 0 ? e.slice(0, at) : "";
+  const domain = at > 0 ? e.slice(at + 1) : "";
+  if (!local || !domain) return "Not an email address";
+  if (SYSTEM_INBOX.test(local)) return `${e} is an automatic (no-reply) inbox`;
+  if (DEPT_INBOX.test(local)) return `${e} is a department inbox (${local.split(/[._+-]/)[0]}), not a buyer`;
+  if (PORTALS.test(domain)) return `${e} belongs to ${domain} (a portal), not to the buyer`;
+  if (opp?.kind !== "prospect") {
+    let site = "";
+    try { site = new URL(String(opp?.url ?? "")).hostname.replace(/^www\./, "").toLowerCase(); } catch { /* no address */ }
+    if (site && PORTALS.test(site) && (domain === site || domain.endsWith(`.${site}`))) return `${e} belongs to ${site}, where it was posted, not to the buyer`;
+  }
+  return null;
 }
 
 // ───────────── Understanding a reply with simple rules ─────────────

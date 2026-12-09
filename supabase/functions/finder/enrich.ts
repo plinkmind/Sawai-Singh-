@@ -142,7 +142,8 @@ export async function enrichPending(deps: EnrichDeps, opts: { limit?: number; bu
   const { data: todo, error } = await deps.db.from("opportunities")
     .select("id, url, title, summary, source_id, contact_email, contact_phone, org_name, enrich_attempts, bot_stage, match_score")
     .eq("contact_status", "pending").eq("status", "new")
-    .order("match_score", { ascending: false }).order("enrich_attempts", { ascending: true })
+    // fewest tries first: one that was cut off (its page stopped the worker) goes behind the others
+    .order("enrich_attempts", { ascending: true }).order("match_score", { ascending: false })
     .limit(opts.limit ?? 6);
   // the columns come with 025_discovery.sql; before it is run there is simply nothing to enrich
   if (error) return { checked: 0, found: 0, not_found: 0, note: error.message };
@@ -157,6 +158,15 @@ export async function enrichPending(deps: EnrichDeps, opts: { limit?: number; bu
   for (const opp of rows) {
     if (Date.now() - started > (opts.budgetMs ?? 45000)) break;
     await deps.beat?.(`Contact for: ${String(opp.title ?? "").slice(0, 80)}`);
+    // Counted BEFORE reading: if this page or document is so heavy that Supabase stops the worker,
+    // the next run doesn't start with it again (it used to, and every run died on the same item).
+    const tries = Number(opp.enrich_attempts ?? 0);
+    if (tries >= MAX_ENRICH_ATTEMPTS) {
+      await deps.db.from("opportunities").update({ contact_status: "not_found", enriched_at: new Date().toISOString() }).eq("id", opp.id);
+      notFound++;
+      continue;
+    }
+    await deps.db.from("opportunities").update({ enrich_attempts: tries + 1 }).eq("id", opp.id);
     const patch = await enrichOne(opp, deps, kindOf.get(opp.source_id) ?? null);
     await deps.db.from("opportunities").update(patch).eq("id", opp.id);
     checked++;

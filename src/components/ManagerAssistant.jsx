@@ -12,6 +12,19 @@ import { invokeFn } from './AutopilotSettings';
 
 const kick = () => invokeFn('orchestrator', { action: 'kick' }).catch(() => {});
 
+// found → emailed → replied → interested → meetings, so the weakest step is easy to see
+function Funnel({ f }) {
+  const steps = [['Found', f.found], ['With email', f.withEmail], ['Emailed', f.emailed], ['Replied', f.replied], ['Interested', f.leads], ['Meetings', f.meetings]];
+  return (
+    <div className="mgr-funnel" aria-label="Sales funnel, last 30 days">
+      {steps.map(([label, n]) => <div key={label}><b>{n ?? 0}</b><span className="small muted">{label}</span></div>)}
+      {(f.notBuyer > 0 || f.badContact > 0) && (
+        <p className="small muted">Last 30 days. Not emailed: {f.notBuyer} judged not a buyer by the AI, {f.badContact} with only a portal or department email.</p>
+      )}
+    </div>
+  );
+}
+
 export default function ManagerAssistant() {
   const { isAdmin, org } = useTeam();
   const [manager, setManager] = useState(null);
@@ -99,6 +112,7 @@ export default function ManagerAssistant() {
                 </li>
               ))}
             </ul>
+            {manager?.data?.funnel && <Funnel f={manager.data.funnel} />}
             {advice && <p className="small"><b>Suggestion:</b> set the minimum match to {advice.to}% (now {advice.from}%), because {advice.why}. Change it in <Link className="link" to="/settings/knowledge">Settings → Bot knowledge</Link>.</p>}
             {paused.length > 0 && <p className="small muted">Paused {paused.length} automatic {paused.length === 1 ? 'search' : 'searches'} whose results were all rejected: {paused.slice(0, 3).map((p) => p.name.replace(/^Auto · /, '')).join('; ')}{paused.length > 3 ? '…' : ''}. Turn them back on in <Link className="link" to="/automation">Sources</Link>.</p>}
             {flagged.length > 0 && <p className="small muted">Your own {flagged.length === 1 ? 'source' : 'sources'} with only rejected results (left on, your call): {flagged.map((p) => p.name).join('; ')}.</p>}

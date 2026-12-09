@@ -19,7 +19,12 @@ test('the long loops all check the clock before starting more work', async () =>
   const read = (f) => readFileSync(new URL(`../supabase/functions/${f}`, import.meta.url), 'utf8');
   const finder = read('finder/index.ts');
   for (const re of [/dl\.enough\(50000\); b \+= 4/, /dueProspectSearch\(dl\)/, /!dl\.enough\(60000\)\) break/, /clock\(\)\.enough\(40000\)/, /clock\(\)\.enough\(45000\)/, /clock\(\)\.enough\(25000\)/]) assert.match(finder, re);
-  assert.equal((finder.match(/if \(!dl\.enough\((15000|30000)\)\) \{ partial = true; break; \}/g) ?? []).length, 4); // apollo, osm, directory, maps
+  assert.equal((finder.match(/if \(!dl\.enough\((15000|30000)\)( \|\| i >= SITES_PER_RUN( \* 2)?)?\) \{ partial = true; break; \}/g) ?? []).length, 4); // apollo, osm, directory, maps
+  // a source, a search and a contact lookup are marked as tried BEFORE the work, so one that stops the
+  // worker can't be first again on every run
+  assert.match(finder, /Marked as read BEFORE reading[\s\S]{0,400}last_fetched_at: new Date\(\)\.toISOString\(\)/);
+  assert.match(finder, /Marked BEFORE running[\s\S]{0,500}prospect_searches"\)\.update/);
+  assert.match(read('finder/enrich.ts'), /Counted BEFORE reading[\s\S]{0,500}enrich_attempts: tries \+ 1/);
   assert.doesNotMatch(finder, /Date\.now\(\) - started/);
   const auto = read('autopilot/index.ts');
   assert.equal((auto.match(/const dl = deadline\(\)/g) ?? []).length, 6);   // new emails, follow-ups, lead scoring, Gmail replies, WhatsApp, re-engage

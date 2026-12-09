@@ -38,7 +38,7 @@ import {
   addToGoogleCalendar, aiProposal, aiTemperature, b64, makeIcs, meetingLink, removeFromGoogleCalendar, ruleTemperature, templateProposal, testGoogleCalendar, type ProposalDraft, type Temp,
 } from "./extras.ts";
 import {
-  cleanPersonal, type Ctx, decide, type Decision, firstEmail, followupEmail, holdingReply, isTender, newPartOfReply, ownerAnswerPrompt, personalPrompt,
+  cleanPersonal, type Ctx, decide, type Decision, firstEmail, followupEmail, holdingReply, isTender, newPartOfReply, ownerAnswerPrompt, personalPrompt, worthEmailing, contactProblem,
   replyPrompt, ruleReply, safeAiReply, type Slot, slotList,
 } from "./brain.ts";
 import { authUrl, exchangeCode, type Gmail, GmailAuthError, gmailClient, headerOf, messageText, plainAddress } from "./gmail.ts";
@@ -325,6 +325,12 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
       await noEmailOpportunity(s, k, opp, out, ai);
       continue;
     }
+    // a genuine contact only: no no-reply, HR/careers/billing inboxes or the portal's own helpdesk
+    const badContact = contactProblem(email, opp);
+    if (badContact) {
+      await noEmailOpportunity(s, k, opp, out, ai, badContact);
+      continue;
+    }
     // organisations from the Client Finder: only checked (verified) addresses are emailed by the bot
     if (opp.kind === "prospect" && !["verified", "domain_ok"].includes(opp.email_status)) {
       await db.from("opportunities").update({ bot_stage: "unverified" }).eq("id", opp.id);
@@ -355,13 +361,25 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
     const token = token16();
     const ctx = ctxFor(s, k, opp, [], [], !!opp.contact_phone, token);
     // the AI writes two personal lines (about them, and why we fit); anything unsafe is dropped
-    let personal: { opening: string | null; why: string | null } | null = null;
+    // the AI acts as sales manager first: is this a real buyer for us? (no AI → the match % decides alone)
+    let personal: ReturnType<typeof cleanPersonal> | null = null;
     if (ai) {
       try {
-        personal = cleanPersonal(parseJsonLoose(await aiChat(ai, personalPrompt(ctx), { json: true, maxTokens: 260, timeoutMs: 30000 })));
+        personal = cleanPersonal(parseJsonLoose(await aiChat(ai, personalPrompt(ctx), { json: true, maxTokens: 320, timeoutMs: 30000 })));
       } catch (e) {
         out.ai_error = (e as Error).message;
       }
+    }
+    // already judged: "no" by the finder's AI → no email; "yes" (by the finder's AI, or approved by you) → email
+    const minFit = Number(s.autopilot_min_fit ?? 40);
+    const verdict = minFit <= 0 ? { ok: true, why: "" } : opp.ai_fit === "no"
+      ? { ok: false, why: `Not a likely buyer${opp.ai_reason ? `: ${opp.ai_reason}` : ""}` }
+      : opp.ai_fit === "yes" ? { ok: true, why: "" } : worthEmailing(personal, minFit);
+    if (!verdict.ok) {
+      // not emailed; moved to Waste with the reason, so the team can see why and restore it if the AI was wrong
+      await db.from("opportunities").update({ status: "waste", bot_stage: "not_buyer", waste_reason: verdict.why.slice(0, 300) }).eq("id", opp.id);
+      out.not_buyer = (out.not_buyer ?? 0) + 1;
+      continue;
     }
     const mail = firstEmail(ctx, personal);
 
@@ -608,7 +626,7 @@ async function tenderLead(s: any, k: any, opp: any, conv: any | null, out: any) 
 }
 
 // no email: a phone number → a lead to call; a tender → a lead to bid; otherwise wait for an email to be found
-async function noEmailOpportunity(s: any, k: any, opp: any, out: any, ai: AIConfig | null = null) {
+async function noEmailOpportunity(s: any, k: any, opp: any, out: any, ai: AIConfig | null = null, badContact = "") {
   const phone = String(opp.contact_phone ?? "").trim();
   if (isTender(opp)) {
     await db.from("opportunities").update({ bot_stage: "bid" }).eq("id", opp.id).is("bot_stage", null);
@@ -627,6 +645,12 @@ async function noEmailOpportunity(s: any, k: any, opp: any, out: any, ai: AIConf
       await db.from("opportunities").update({ bot_stage: null }).eq("id", opp.id);
       out.errors.push(`Call lead: ${(e as Error).message}`);
     }
+    return;
+  }
+  if (badContact) {
+    // keep it (it may be a real buyer), but never email that address: the team finds the right person
+    await db.from("opportunities").update({ bot_stage: "bad_contact", waste_reason: badContact.slice(0, 300) }).eq("id", opp.id).is("bot_stage", null);
+    out.bad_contact = (out.bad_contact ?? 0) + 1;
     return;
   }
   await db.from("opportunities").update({ bot_stage: "no_email" }).eq("id", opp.id).is("bot_stage", null);

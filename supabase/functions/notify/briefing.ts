@@ -84,6 +84,72 @@ export function managerItems(d: PipelineData, now = Date.now()): ManagerItem[] {
   return items.sort((a, b) => (a.level === b.level ? b.count - a.count : a.level === "high" ? -1 : 1));
 }
 
+// ───────────── The conversion funnel: from "found" to "wants to talk" ─────────────
+export type FunnelData = {
+  opportunities: any[]; // last 30 days: status, bot_stage, match_score, contact_email, auto_contact, sent_at
+  converted: any[];     // leads the bot made from an interested reply, last 24 hours: name, organization, phone, email, stage
+  meetings: number;     // calls booked, last 30 days
+  settings: any;        // bot_settings
+};
+export type Funnel = { found: number; withEmail: number; notBuyer: number; badContact: number; emailed: number; replied: number; leads: number; meetings: number; waiting: number };
+
+const REPLIED = new Set(["talking", "lead", "later", "human", "waiting_owner"]);
+const EMAILED = new Set(["emailed", "talking", "lead", "later", "human", "waiting_owner", "waste"]);
+export function funnelOf(d: FunnelData): Funnel {
+  const o = d.opportunities.filter((x) => !["deleted", "dismissed"].includes(x.status));
+  const min = Number(d.settings?.autopilot_min_score ?? 50);
+  return {
+    found: o.length,
+    withEmail: o.filter((x) => x.contact_email).length,
+    notBuyer: o.filter((x) => x.bot_stage === "not_buyer").length,
+    badContact: o.filter((x) => x.bot_stage === "bad_contact").length,
+    emailed: o.filter((x) => x.sent_at || (EMAILED.has(x.bot_stage) && x.bot_stage !== "waste")).length,
+    replied: o.filter((x) => REPLIED.has(x.bot_stage)).length,
+    leads: o.filter((x) => x.bot_stage === "lead").length,
+    meetings: d.meetings,
+    // ready for the bot but not emailed yet
+    waiting: o.filter((x) => x.status === "new" && !x.bot_stage && x.contact_email && x.auto_contact !== false && Number(x.match_score) >= min).length,
+  };
+}
+
+/** What stops opportunities becoming converted leads, and the converted leads themselves. Every item counts real rows. */
+export function funnelItems(d: FunnelData): ManagerItem[] {
+  const s = d.settings ?? {};
+  const f = funnelOf(d);
+  const items: ManagerItem[] = [];
+  if (d.converted.length) items.push({ level: "high", kind: "converted", count: d.converted.length, link: "/leads?temp=hot",
+    title: `${plural(d.converted.length, "client wants", "clients want")} to talk to you — call today`,
+    detail: d.converted.slice(0, 5).map((l) => `${nameOf(l)}${l.phone ? ` (${l.phone})` : l.email ? ` (${l.email})` : ""}`).join(", ") });
+  if (!s.autopilot_on && f.waiting > 0) items.push({ level: "high", kind: "autopilot_off", count: f.waiting, link: "/knowledge#autopilot",
+    title: `Autopilot is OFF: ${plural(f.waiting, "matching opportunity with an email is", "matching opportunities with an email are")} waiting`,
+    detail: "Turn Autopilot on in Bot knowledge → Autopilot, so the bot contacts them and brings you the interested ones." });
+  if (s.autopilot_on && String(s.autopilot_test_email ?? "").trim()) items.push({ level: "high", kind: "test_mode", count: 1, link: "/knowledge#autopilot",
+    title: "Test mode is on: no email reaches a real client",
+    detail: `Every bot email goes to ${String(s.autopilot_test_email).trim()}. Empty the test address to start getting leads.` });
+  if (s.autopilot_on && (s.email_via ?? "brevo") !== "gmail" && !(s.inbound_connected && s.reply_domain)) items.push({ level: "high", kind: "replies_blind", count: 1, link: "/knowledge#autopilot",
+    title: "The bot can't read client replies",
+    detail: "Replies go to your mailbox, not to the bot, so it can't turn them into leads. Connect Gmail (Send with: Gmail) or set up the Brevo reply domain." });
+  if (s.autopilot_on && !String(s.ai_base_url ?? "").trim()) items.push({ level: "medium", kind: "no_ai", count: 1, link: "/knowledge#autopilot",
+    title: "No AI connected: emails are generic and there is no buyer check",
+    detail: "Connect an AI (Groq, OpenRouter or Gemini work) so each email is personal and only real buyers are contacted." });
+  const limit = Number(s.autopilot_daily_limit ?? 20);
+  if (s.autopilot_on && f.waiting >= Math.max(30, limit * 3)) items.push({ level: "medium", kind: "backlog", count: f.waiting, link: "/knowledge#autopilot",
+    title: `${f.waiting} good opportunities are queued behind the daily limit of ${limit}`,
+    detail: "Raise “Max bot emails per day” slowly (e.g. +10 a week) if your sending domain is warmed up." });
+  if (f.emailed >= 25 && f.replied === 0) items.push({ level: "medium", kind: "no_replies", count: f.emailed, link: "/conversations",
+    title: `${f.emailed} emails in 30 days and not one reply`,
+    detail: "They may be landing in spam: check SPF/DKIM for your sending domain, send a test to Gmail, and raise the match % so only close fits are emailed." });
+  if (f.badContact >= 3) items.push({ level: "medium", kind: "bad_contact", count: f.badContact, link: "/opportunities",
+    title: `${plural(f.badContact, "opportunity has", "opportunities have")} only a portal or department email`,
+    detail: "The bot won't email those. Find the buyer's own contact, or reply on the source site." });
+  return items;
+}
+
+/** One line for the report: found → email → buyer → emailed → replied → leads → meetings. */
+export function funnelLine(f: Funnel): string {
+  return `Last 30 days: ${f.found} found → ${f.withEmail} with email → ${f.emailed} emailed (${f.notBuyer} skipped as not buyers, ${f.badContact} without a genuine contact) → ${f.replied} replied → ${f.leads} interested → ${f.meetings} meetings`;
+}
+
 const GOOD = new Set(["contacted"]);
 const BAD = new Set(["dismissed", "waste", "deleted"]);
 

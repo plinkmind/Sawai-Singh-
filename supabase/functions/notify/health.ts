@@ -134,7 +134,7 @@ function chatFindings(s: Snapshot, aiOn: boolean): Finding[] {
 
 // ───────────── the agents: is each one doing its job? ─────────────
 export const AGENT_MINUTES: Record<string, number> = {
-  orchestrator: 10080, web_scout: 60, opportunity_finder: 60, lead_qualifier: 180, sales_rep: 15,
+  orchestrator: 10080, web_scout: 30, opportunity_finder: 20, lead_qualifier: 180, sales_rep: 15,
   meeting_scheduler: 5, sales_manager: 240, assistant: 30, health_monitor: 360,
 };
 

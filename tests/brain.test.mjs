@@ -112,8 +112,9 @@ test('a personal first email uses the AI opening and why-us line', () => {
 });
 
 test('personal lines with prices, links, greetings or flattery are dropped', () => {
-  assert.deepEqual(cleanPersonal({ opening: 'Dear Sir, we are the best.', why: 'Costs only ₹5 lakh, see www.x.com' }), { opening: null, why: null });
-  assert.deepEqual(cleanPersonal('not json'), { opening: null, why: null });
+  const bad = cleanPersonal({ opening: 'Dear Sir, we are the best.', why: 'Costs only ₹5 lakh, see www.x.com' });
+  assert.equal(bad.opening, null); assert.equal(bad.why, null);
+  assert.deepEqual(cleanPersonal('not json'), { opening: null, why: null, buyer: null, fit: null, reason: null });
   const ok = cleanPersonal({ opening: 'Your tender asks for 20 VR headsets with installation in Barmer schools.', why: 'Our VR Lab package covers headsets, content and on-site setup.' });
   assert.ok(ok.opening && ok.why);
 });
@@ -141,4 +142,50 @@ test('the email button carries the chatbot name, not "Talk to our team"', () => 
   const tender = firstEmail(ctx({ settings: { company_name: 'PlinkMind', bot_signature: 'Maya' }, opp: { title: 'Tender for VR lab', url: 'https://x', kind: 'tender' } }));
   assert.equal(tender.cta.label, 'Chat with Maya');
   assert.equal(followupEmail(ctx({ settings: { company_name: 'PlinkMind', bot_signature: 'Maya' } }), 1).cta.label, 'Chat with Maya');
+});
+
+import { worthEmailing, contactProblem } from '../supabase/functions/autopilot/brain.ts';
+
+test('first emails are short: under 90 words with a chat button', () => {
+  for (const opp of [{ title: 'Need VR lab for 20 schools', url: 'https://x.in' }, { title: 'Tender for VR lab', url: 'https://x', kind: 'tender' }, { title: 'DPS Barmer', org: 'DPS Barmer', kind: 'prospect', url: 'https://dps.in' }]) {
+    const m = firstEmail(ctx({ opp }), { opening: 'Your district plans VR labs in 20 government schools this year.', why: 'Our VR labs come with teacher training, so classes start in week one.' });
+    const words = m.paragraphs.join(' ').split(/\s+/).length;
+    assert.ok(words <= 90, `${words} words`);
+    assert.match(m.cta.label, /^Chat with /);
+    assert.ok(m.subject.length <= 70);
+  }
+});
+
+test('the AI buyer check: non-buyers and weak fits are not emailed; no verdict means the match % decides', () => {
+  const p = cleanPersonal({ buyer: false, fit: 80, reason: 'They sell VR headsets themselves.', opening: 'x', why: 'y' });
+  assert.equal(worthEmailing(p).ok, false);
+  assert.match(worthEmailing(p).why, /sell VR headsets/);
+  assert.equal(worthEmailing(cleanPersonal({ buyer: true, fit: 20 })).ok, false);
+  assert.equal(worthEmailing(cleanPersonal({ buyer: true, fit: 75 })).ok, true);
+  assert.equal(worthEmailing(cleanPersonal({ buyer: 'true', fit: '55' })).ok, true);
+  assert.equal(worthEmailing(null).ok, true);
+  assert.equal(worthEmailing(cleanPersonal({ opening: 'x' })).ok, true);
+  assert.equal(worthEmailing(p, 0).ok, true); // 0 turns the check off
+});
+
+test('genuine contacts only: no-reply, HR and portal inboxes are not emailed', () => {
+  assert.match(contactProblem('noreply@school.in', { url: 'https://school.in' }), /no-reply/);
+  assert.match(contactProblem('careers@school.in', { url: 'https://school.in' }), /department/);
+  assert.match(contactProblem('hr.dept@school.in', { url: 'https://school.in' }), /department/);
+  assert.match(contactProblem('support@gem.gov.in', { url: 'https://gem.gov.in/x' }), /portal/);
+  assert.match(contactProblem('buyleads@indiamart.com', { url: 'https://x.in' }), /portal/);
+  assert.equal(contactProblem('principal@dpsbarmer.in', { url: 'https://dpsbarmer.in' }), null);
+  assert.equal(contactProblem('info@dpsbarmer.in', { url: 'https://dpsbarmer.in', kind: 'prospect' }), null);
+  assert.equal(contactProblem('ravi.sharma@gmail.com', { url: 'https://reddit.com/r/x' }), null);
+});
+
+test('the personal prompt asks the AI to judge the buyer first', () => {
+  const all = personalPrompt(ctx()).map((m) => m.content).join('\n');
+  assert.match(all, /"buyer"/); assert.match(all, /"fit"/); assert.match(all, /competitor/);
+});
+
+test('greeting: a real first name, never "Dear Info," or "Dear Sir,"', () => {
+  assert.equal(firstEmail(ctx({ opp: { title: 'x', url: 'https://x', contactName: 'ravi sharma' } })).paragraphs[0], 'Dear Ravi,');
+  assert.equal(firstEmail(ctx({ opp: { title: 'x', url: 'https://x', contactName: 'Info Desk' } })).paragraphs[0], 'Dear Sir/Madam,');
+  assert.equal(firstEmail(ctx({ opp: { title: 'x', url: 'https://x' } })).paragraphs[0], 'Dear Sir/Madam,');
 });

@@ -25,6 +25,8 @@ const BOT_BADGE = {
   lead: { cls: 'lead', text: 'Interested — in Leads' },
   no_email: { cls: 'muted', text: 'No email yet — the contact is being looked up; you can also contact them on the source site' },
   unverified: { cls: 'warn', text: 'Email not verified — check it, then use Write email' },
+  bad_contact: { cls: 'warn', text: 'The email is a portal, no-reply or department inbox — find the buyer\'s contact, then use Write email' },
+  not_buyer: { cls: 'muted', text: 'Not emailed: the AI judged they are not a likely buyer (reason below) — restore it if that is wrong' },
 };
 
 function readName() { try { return localStorage.getItem('pm_outreach_name') ?? ''; } catch { return ''; } }
@@ -93,6 +95,7 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
           {o.bot_last_at && <span className="muted"> · {timeAgo(o.bot_last_at)}</span>}
         </div>
       )}
+      {o.bot_stage === 'bad_contact' && o.waste_reason && <div className="small muted">{o.waste_reason}</div>}
       {o.status === 'waste' && (
         <div className="bot-badge waste"><Trash size={13} /> Waste: {o.waste_reason || 'not a fit'}</div>
       )}
@@ -147,7 +150,7 @@ function OppCard({ o, offering, onWrite, onContacted, onDismiss, onRestore, onBl
             {o.conversation_id && <Link className="btn sm" to={`/conversations?c=${o.conversation_id}`}><MessageSquare size={14} /> See conversation</Link>}
             <a className="btn sm" href={o.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open source</a>
             <span className="spacer" />
-            <button className="btn sm ghost" onClick={() => onNotWaste(o)} title="You'll handle it yourself">Not waste</button>
+            <button className="btn sm ghost" onClick={() => onNotWaste(o)} title={o.bot_stage === 'not_buyer' ? 'The bot will email them' : "You'll handle it yourself"}>{o.bot_stage === 'not_buyer' ? 'They are a buyer — email them' : 'Not waste'}</button>
           </>
         )}
       </div>
@@ -253,6 +256,13 @@ export default function Opportunities() {
   }, [tab, offFilter, minScore, contactOnly, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const notWaste = async (o) => {
+    if (o.bot_stage === 'not_buyer') {
+      // the AI was wrong: back to New, approved, so the bot emails them on its next run
+      await supabase.from('opportunities').update({ status: 'new', bot_stage: null, waste_reason: null, ai_fit: 'yes', ai_reason: 'Approved by you' }).eq('id', o.id);
+      flash('Approved. The bot will email them on its next run.');
+      load();
+      return;
+    }
     await supabase.from('opportunities').update({ status: 'contacted', bot_stage: 'human', waste_reason: null }).eq('id', o.id);
     flash('Moved to Bot talking as "Needs you". The bot will not email them again by itself.');
     load();

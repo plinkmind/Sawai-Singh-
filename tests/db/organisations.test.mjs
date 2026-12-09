@@ -179,13 +179,14 @@ test('start, pause, stop: admins only, and they really gate the queue', async ()
   assert.equal((await one(db, `select count(*)::int n from agent_tasks where org_id = $1 and status = 'cancelled'`, [org2])).n, 8);
 });
 
-test('025: old opportunities get a contact status, web searches are allowed, agents run hourly', async () => {
+test('025: old opportunities get a contact status, web searches are allowed; 035: small frequent finder runs', async () => {
   const st = await rows(db, `select title, contact_status from opportunities where title = 'Old opportunity'`);
   assert.equal(st[0].contact_status, 'pending'); // saved without a contact → to be looked up
   await db.query(`insert into opportunity_sources (org_id, name, kind, query) values ($1, 'Web', 'websearch', 'vr lab tender')`, [org1]);
   await assert.rejects(db.query(`update bot_settings set target_market = 'mars' where org_id = $1`, [org1]), /target_market/);
   await db.query(`update bot_settings set target_market = 'worldwide' where org_id = $1`, [org1]);
-  assert.equal((await one(db, `select agent_default_minutes('opportunity_finder') as m`)).m, 60);
+  assert.equal((await one(db, `select agent_default_minutes('opportunity_finder') as m`)).m, 20);
+  assert.equal((await one(db, `select agent_default_minutes('web_scout') as m`)).m, 30);
 });
 
 test('026: manager and assistant tasks queue for their agents; reports are private to the organisation', async () => {

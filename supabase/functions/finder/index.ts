@@ -68,7 +68,10 @@ const MAX_AGE_DAYS = 30;
 const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
 const PDFS_PER_RUN = 3;       // tender documents read per run (the heaviest step: memory and CPU)
 const AI_CHECKS_PER_RUN = 30; // AI calls per run: matching new items, and naming the buyer during enrichment
-const SOURCES_PER_RUN = 24;   // sources read per run, the ones waiting longest first (the rest next hour)
+// Each run is ONE request: on Supabase's Free plan that is 2 s of CPU (and 150 s) for everything in it.
+// Runs are small and frequent instead of big and hourly (Opportunity Finder every 20 min, Web Scout every 30).
+const SOURCES_PER_RUN = 8;    // sources read per run, the ones waiting longest first (the rest next run)
+const SITES_PER_RUN = 8;      // organisation websites read per organisation-search run (the rest next run)
 const HOUR = 3600000;
 // per organisation and run (never shared between two organisations running at the same time)
 const budget = () => orgScratch("finder-budget", () => ({ pdf: PDFS_PER_RUN, ai: AI_CHECKS_PER_RUN }));
@@ -326,7 +329,7 @@ async function runProspectSearch(search: any, dl: Deadline = deadline()) {
     fresh = todo.length;
     let siteReads = 0;
     for (let i = 0; i < todo.length; i += 4) {
-      if (!dl.enough(15000)) { partial = true; break; }
+      if (!dl.enough(15000) || i >= SITES_PER_RUN * 2) { partial = true; break; }
       await Promise.all(todo.slice(i, i + 4).map(async (o) => {
         let email = o.email;
         let source: Prospect["email_source"] = email ? "website" : null;
@@ -334,7 +337,7 @@ async function runProspectSearch(search: any, dl: Deadline = deadline()) {
         let description = `${o.kind.replace(/s$/, "")} in ${o.city ?? search.city}.`;
         // no email on the map → read their own website's contact page (max 15 per search)
         // (stop reading websites after ~90 s, so the whole run stays inside Supabase's time limit)
-        if (!email && o.website && siteReads < 15 && dl.enough(30000)) {
+        if (!email && o.website && siteReads < SITES_PER_RUN && dl.enough(30000)) {
           siteReads++;
           const p = await buildProspect({ place_id: "", website: o.website }, { hunterKey, hunterLeft: hunter.left }).catch(() => null);
           if (p?.email) { email = p.email; source = p.email_source; }
@@ -360,7 +363,7 @@ async function runProspectSearch(search: any, dl: Deadline = deadline()) {
     found = names.length;
     // (stops looking up websites after ~100 s so the run stays inside Supabase's time limit; the rest come next run)
     for (let i = 0; i < names.length; i += 4) {
-      if (!dl.enough(30000)) { partial = true; break; }
+      if (!dl.enough(30000) || i >= SITES_PER_RUN) { partial = true; break; }
       await Promise.all(names.slice(i, i + 4).map(async (n) => {
         const website = await ownWebsite(k, n.name, String(search.city ?? ""), d.gl).catch(() => null);
         if (!website) { noSite++; return; }
@@ -391,7 +394,7 @@ async function runProspectSearch(search: any, dl: Deadline = deadline()) {
     const todo = places.filter((p) => !knownSet.has(`gplace:${p.place_id}`));
     fresh = todo.length;
     for (let i = 0; i < todo.length; i += 4) {
-      if (!dl.enough(30000)) { partial = true; break; }
+      if (!dl.enough(30000) || i >= SITES_PER_RUN) { partial = true; break; }
       const batch = await Promise.all(todo.slice(i, i + 4).map((p) => buildProspect(p, { hunterKey, hunterLeft: hunter.left }).catch(() => null)));
       // a website we couldn't read (blocked / down) gives nothing worth saving
       for (const r of batch) if (r && r.name && !r.note) results.push({ ...r, dedupe: `gplace:${r.place_id}` });
@@ -541,10 +544,18 @@ async function dueProspectSearch(dl: Deadline = deadline()) {
   const total = { searches: 0, found: 0, saved: 0, verified: 0, no_contact: 0 };
   const names: string[] = [];
   let lastError: string | null = null;
-  for (const s of due.slice(0, 5)) {
-    if (total.searches >= 3 || !dl.enough(60000)) break;
+  // one search per run: each run is one request, with 2 s of CPU on Supabase's Free plan
+  for (const s of due.slice(0, 1)) {
+    if (!dl.enough(60000)) break;
     const name = `${s.query || s.titles}${s.city ? ` in ${s.city}` : ""}`;
     await taskBeat(name);
+    // Marked BEFORE running (due again in 6 hours): if Supabase stops the worker during this search,
+    // the next run goes on with the next search instead of dying on the same one again.
+    const everyMs = (Number(s.every_days) || 7) * 86400000;
+    await db.from("prospect_searches").update({
+      last_run_at: new Date(Date.now() - everyMs + 6 * 3600000).toISOString(),
+      last_error: "The last run of this search didn't finish (Supabase stopped the worker). Tried again later.",
+    }).eq("id", s.id);
     // deno-lint-ignore no-explicit-any
     const r = await runSearchAndRecord(s, dl) as any;
     if (r.error) { lastError = `${name}: ${r.error}`; continue; }
@@ -827,6 +838,17 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
   // a new batch of sources starts only with 50 s left (reading pages and asking the AI takes time)
   for (let b = 0; b < list.length && dl.enough(50000); b += 4) {
     await taskBeat(list.slice(b, b + 4).map((x) => x.name).slice(0, 3).join(", "));
+    // Marked as read BEFORE reading: a source so heavy that Supabase stops the worker goes to the back
+    // of the queue (and rests longer) instead of being first again, and killing every run after it.
+    await db.from("opportunity_sources").update({
+      last_fetched_at: new Date().toISOString(),
+      last_error: "The last reading of this source didn't finish (Supabase stopped the worker: page too large or too slow). Tried again later.",
+    }).in("id", list.slice(b, b + 4).map((x) => x.id));
+    if (modern) {
+      for (const src of list.slice(b, b + 4)) {
+        await db.from("opportunity_sources").update({ empty_runs: Math.min(20, (Number(src.empty_runs) || 0) + 1) }).eq("id", src.id);
+      }
+    }
     await Promise.all(list.slice(b, b + 4).map(async (src) => {
       try {
         const raw = await fetchSource(src, { offerings, market, serperKey });
@@ -958,7 +980,7 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
   // step 2: contacts for what was saved without one (this run's and earlier ones)
   // (one contact lookup can take ~30 s, so a new one starts only with 40 s to spare)
   const enrich = modern && dl.enough(50000)
-    ? await enrichStep(ask, part === "all" ? 4 : 6, dl.left() - 40000).catch((e) => ({ checked: 0, found: 0, not_found: 0, note: String(e?.message ?? e) }))
+    ? await enrichStep(ask, part === "all" ? 2 : 3, dl.left() - 40000).catch((e) => ({ checked: 0, found: 0, not_found: 0, note: String(e?.message ?? e) }))
     : { checked: 0, found: 0, not_found: 0 };
   // remembered for Settings: proves the schedule is running and shows what the last run did
   const last = part === "prospects"

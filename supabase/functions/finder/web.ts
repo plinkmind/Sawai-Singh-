@@ -188,12 +188,13 @@ export function suggestKeywords(text: string, max = 6): string[] {
 
 // ───────────── Connect your website → suggested offerings ─────────────
 const CATEGORY_NAMES: Record<string, { category: string; name: string }> = {
-  education: { category: "Education", name: "Education by XR / VR / AR" },
-  health: { category: "Healthcare", name: "Healthcare XR" },
-  "real estate": { category: "Real Estate", name: "Real Estate (AR / VR / 360 Tours)" },
-  drone: { category: "Drone", name: "Drone Solutions" },
-  defence: { category: "Defence", name: "Defence Training & Simulation" },
-  "vr xr": { category: "VR/XR", name: "VR / XR Experiences" },
+  // neutral names: the company renames them in Offerings (this only says which area its site talks about)
+  education: { category: "Education", name: "Education solutions" },
+  health: { category: "Healthcare", name: "Healthcare solutions" },
+  "real estate": { category: "Real Estate", name: "Real estate solutions" },
+  drone: { category: "Drone", name: "Drone services" },
+  defence: { category: "Defence", name: "Defence solutions" },
+  "vr xr": { category: "VR/XR", name: "VR / XR experiences" },
 };
 
 export async function importSite(siteUrl: string) {

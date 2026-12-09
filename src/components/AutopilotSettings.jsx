@@ -16,7 +16,7 @@ export async function invokeFn(name, body) {
 }
 
 const KEYS = [
-  'autopilot_on', 'autopilot_min_score', 'autopilot_daily_limit', 'followup_days', 'max_followups',
+  'autopilot_on', 'autopilot_min_score', 'autopilot_min_fit', 'autopilot_daily_limit', 'followup_days', 'max_followups',
   'autopilot_test_email', 'bot_signature', 'ai_base_url', 'ai_model', 'reply_domain',
   'ai_match', 'meeting_link_base', 'weekly_report', 'stale_days',
   'hot_alerts', 'reengage_days', 'wa_outreach_on', 'wa_outreach_template', 'wa_outreach_lang', 'wa_daily_limit',
@@ -47,6 +47,8 @@ const waFields = [
 const mainFields = [
   { key: 'autopilot_on', label: 'Autopilot ON — the bot emails matching opportunities by itself and answers their replies', type: 'checkbox' },
   { key: 'autopilot_min_score', label: 'Contact opportunities from match %', type: 'number', help: 'Only opportunities with a published email are contacted. 50 is a good start.' },
+  { key: 'autopilot_min_fit', label: 'AI buyer check: email only if the AI rates the buyer fit at least (%)', type: 'number',
+    help: 'Before each first email the AI checks that they are a real buyer (not a competitor, a job post, news or a portal). 40 is a good start; 0 turns the check off. Needs the AI connected below.' },
   { key: 'autopilot_daily_limit', label: 'Max bot emails per day', type: 'number', help: 'First emails + follow-ups. Start with 20 to protect your email reputation.' },
   { key: 'followup_days', label: 'First follow-up after (days without reply)', type: 'number', help: 'Later follow-ups go 4 and 7 days after that (days 3, 7 and 14 with the default 3).' },
   { key: 'max_followups', label: 'Follow-ups before moving to Waste (max 3)', type: 'number', help: '3 = three different reminders, then Waste a week after the last. A late reply still reopens the conversation.' },

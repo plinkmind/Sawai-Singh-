@@ -34,7 +34,7 @@ psql(`create extension if not exists pgcrypto;
   create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
   create role authenticator login password 'pw' noinherit; grant anon, authenticated, service_role to authenticator;
   create schema auth;
-  create table auth.users (id uuid primary key default gen_random_uuid(), email text unique, raw_user_meta_data jsonb not null default '{}', created_at timestamptz default now());
+  create table auth.users (id uuid primary key default gen_random_uuid(), email text unique, raw_user_meta_data jsonb not null default '{}', raw_app_meta_data jsonb not null default '{}', created_at timestamptz default now());
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claims', true)::json->>'sub','')::uuid $$;
   grant usage on schema public, auth to anon, authenticated, service_role;
   alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
@@ -45,7 +45,7 @@ psql(`create extension if not exists pgcrypto;
 for (const f of readdirSync(join(ROOT, 'supabase/migrations')).sort()) {
   psqlFile(join(ROOT, 'supabase/migrations', f));
 }
-psql(`insert into auth.users (email, raw_user_meta_data) values ('boss@acme.test', '{"company":"Acme Drones"}')`);
+psql(`insert into auth.users (email, raw_user_meta_data, raw_app_meta_data) values ('boss@acme.test', '{"company":"Acme Drones"}', '{"plinkmind_company":"true"}')`);
 const OWNER = psql(`select id from auth.users where email='owner@first.test'`);
 const ACME_USER = psql(`select id from auth.users where email='boss@acme.test'`);
 const ORG1 = psql(`select id from organizations where is_default`);

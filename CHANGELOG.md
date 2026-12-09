@@ -2,6 +2,30 @@
 
 How to install an update: [docs/UPGRADE.md](docs/UPGRADE.md).
 
+## 2.3 — converted leads, not just opportunities (December 2026)
+
+Run `035_small_runs.sql` in the SQL Editor, then redeploy **autopilot**, **finder** and **notify**.
+
+**Short emails that get replies**
+- First emails are about 60–80 words: their name, one line about them, one line on the result we give, one clear ask, and a **Chat with <your bot>** button (no long links in the text).
+- Greeting uses a real first name ("Dear Anita,"), otherwise "Dear Sir/Madam," — never "Dear Info,".
+- Follow-ups are one or two lines, each with a different reason to reply; the third closes politely.
+
+**The AI acts as sales manager before each email**
+- It judges whether the organisation is a real buyer (not a competitor, a job post, news, a portal or an unrelated business) and rates the fit 0–100. Below **AI buyer check** (Bot knowledge → Autopilot, default 40; 0 = off) no email is sent; the opportunity goes to Waste with the reason, and **They are a buyer — email them** sends it back.
+- Opportunities the Opportunity Finder's AI already rated "not a fit" are not emailed; ones it rated "good fit" skip the second check.
+
+**Genuine contacts only**
+- No emails to no-reply, HR/careers, billing, legal or press inboxes, or to the portal's own address (GeM, IndiaMART, JustDial, freelancer and job sites…). Tenders still become bid leads and phone numbers still become call leads; the rest are marked "find the buyer's contact".
+
+**Sales Manager: the funnel and what blocks it**
+- Every review shows found → with email → emailed → replied → interested → meetings for the last 30 days.
+- New first item: **clients who want to talk** in the last 24 hours, with their phone numbers.
+- Raises the blockers that stop leads: Autopilot off, test mode on, the bot not able to read replies (Brevo without the reply domain and not Gmail), no AI connected, a queue far above the daily limit, many emails and no replies (spam), many portal-only contacts.
+
+**Web Scout and Opportunity Finder**
+- Smaller, more frequent runs (Web Scout every 30 minutes, Opportunity Finder every 20), and every source, search and contact lookup is marked as tried before it starts, so one slow item can never stop the agent again.
+
 ## 2.0 — ready for clients (November 2026)
 
 **Install and security**

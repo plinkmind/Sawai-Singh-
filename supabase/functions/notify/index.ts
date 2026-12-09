@@ -20,7 +20,7 @@ import { requireOrgId, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { emailKey } from "./email.ts";
 import { runAgentTask, type TaskHandler } from "./tasks.ts";
 import { agentBoard, chatFunnel, type ChatRow, type Finding, healthCheck, healthScore, type Snapshot, type TaskRow } from "./health.ts";
-import { briefDue, briefText, type DayStats, istClock, managerItems, oneLine, type PipelineData, scoreAdvice, sourceVerdicts, waNumber } from "./briefing.ts";
+import { briefDue, briefText, type DayStats, funnelItems, funnelLine, funnelOf, istClock, managerItems, oneLine, type PipelineData, scoreAdvice, sourceVerdicts, waNumber } from "./briefing.ts";
 
 const DAY = 86400000;
 
@@ -352,7 +352,21 @@ async function manage() {
     agents: (agents.data ?? []).filter((a) => !["sales_manager", "assistant"].includes(a.kind)),
     sources: sources.data ?? [], rolesOn: (team.count ?? 1) > 1,
   };
-  const items = managerItems(data, now);
+  // the conversion funnel: what stops opportunities becoming clients who want to talk
+  const [funOpps, became, meetings] = await Promise.all([
+    db.from("opportunities").select("status, bot_stage, match_score, contact_email, auto_contact, sent_at").gte("created_at", iso(now - 30 * DAY)).limit(10000),
+    // "Became a lead" = a client replied that they are interested (not tenders or phone-only leads)
+    db.from("lead_events").select("lead_id").eq("kind", "lead").eq("text", "Became a lead").gte("created_at", iso(now - DAY)).limit(50),
+    db.from("calls").select("id", { count: "exact", head: true }).gte("created_at", iso(now - 30 * DAY)),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const ids = [...new Set(((became.data ?? []) as any[]).map((e) => e.lead_id).filter(Boolean))];
+  const { data: convertedLeads } = ids.length
+    ? await db.from("leads").select("name, organization, phone, email, stage").in("id", ids).neq("stage", "lost")
+    : { data: [] };
+  const funnelData = { opportunities: funOpps.data ?? [], converted: convertedLeads ?? [], meetings: meetings.error ? 0 : meetings.count ?? 0, settings: s };
+  const funnel = funnelOf(funnelData);
+  const items = [...funnelItems(funnelData), ...managerItems(data, now)];
 
   // learning from results
   const verdict = sourceVerdicts(data.sources, data.opportunities);
@@ -372,7 +386,7 @@ async function manage() {
   await db.from("agent_reports").insert({
     agent: "sales_manager",
     title: items.length ? `${items.length} ${items.length === 1 ? "thing needs" : "things need"} attention${urgent ? ` (${urgent} urgent)` : ""}` : "Nothing needs you right now",
-    items, data: { advice, paused: verdict.pause, flagged: verdict.flag },
+    items, data: { advice, paused: verdict.pause, flagged: verdict.flag, funnel, funnel_line: funnelLine(funnel) },
   });
   await db.from("agent_reports").delete().lt("created_at", iso(now - 45 * DAY));
   if (fresh.length) {
@@ -381,7 +395,7 @@ async function manage() {
       body: fresh.slice(0, 3).map((i) => i.detail).filter(Boolean).join("\n").slice(0, 500), link: fresh[0].link,
     });
   }
-  return { items, urgent, paused: verdict.pause.length, flagged: verdict.flag.length, advice };
+  return { items, urgent, paused: verdict.pause.length, flagged: verdict.flag.length, advice, funnel };
 }
 
 // ───────────── Assistant: one summary a day, on WhatsApp and email ─────────────

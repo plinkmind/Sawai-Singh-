@@ -97,11 +97,41 @@ test('WhatsApp numbers: digits with country code; ten digits means India', () =>
 
 test('the app, the database and the orchestrator agree on every agent', () => {
   const sql = readFileSync(new URL('../supabase/migrations/027_health_cleardata.sql', import.meta.url), 'utf8');
+  // the timings were changed later (035): the newest definition counts
+  const minutes = readFileSync(new URL('../supabase/migrations/035_small_runs.sql', import.meta.url), 'utf8');
   const orch = readFileSync(new URL('../supabase/functions/orchestrator/index.ts', import.meta.url), 'utf8');
   assert.equal(AGENTS.length, 9);
   for (const a of AGENTS) {
-    assert.match(sql, new RegExp(`when '${a.kind}'\\s+then ${DEFAULT_MINUTES[a.kind]}\\b`), `${a.kind}: minutes differ from the database`);
+    assert.match(minutes, new RegExp(`when '${a.kind}'\\s+then ${DEFAULT_MINUTES[a.kind]}\\b`), `${a.kind}: minutes differ from the database`);
     assert.match(sql, new RegExp(`when '${a.task}'\\s+then '${a.kind}'`), `${a.task} → ${a.kind} missing in agent_for_task`);
     assert.match(orch, new RegExp(`\\b${a.task}: "`), `${a.task} has no worker in the orchestrator`);
   }
+});
+
+import { funnelOf, funnelItems, funnelLine } from '../supabase/functions/notify/briefing.ts';
+
+test('sales manager funnel: counts each step from real rows', () => {
+  const opps = [
+    { status: 'new', bot_stage: null, match_score: 70, contact_email: 'a@x.in' },
+    { status: 'contacted', bot_stage: 'emailed', match_score: 70, contact_email: 'b@x.in', sent_at: '2026-12-01' },
+    { status: 'contacted', bot_stage: 'lead', match_score: 80, contact_email: 'c@x.in', sent_at: '2026-12-01' },
+    { status: 'waste', bot_stage: 'not_buyer', match_score: 60, contact_email: 'd@x.in' },
+    { status: 'new', bot_stage: 'bad_contact', match_score: 60, contact_email: 'careers@x.in' },
+    { status: 'dismissed', bot_stage: null, match_score: 90, contact_email: 'e@x.in' },
+  ];
+  const f = funnelOf({ opportunities: opps, converted: [], meetings: 1, settings: { autopilot_min_score: 50 } });
+  assert.deepEqual(f, { found: 5, withEmail: 5, notBuyer: 1, badContact: 1, emailed: 2, replied: 1, leads: 1, meetings: 1, waiting: 1 });
+  assert.match(funnelLine(f), /5 found → 5 with email → 2 emailed/);
+});
+
+test('sales manager: converted leads come first, and the blockers that stop leads are raised', () => {
+  const opps = Array.from({ length: 3 }, () => ({ status: 'new', bot_stage: null, match_score: 70, contact_email: 'a@x.in' }));
+  const off = funnelItems({ opportunities: opps, converted: [{ name: 'Ravi', organization: 'DPS', phone: '98290 00000' }], meetings: 0, settings: {} });
+  assert.equal(off[0].kind, 'converted');
+  assert.match(off[0].detail, /Ravi \(98290 00000\)/);
+  assert.ok(off.some((i) => i.kind === 'autopilot_off'));
+  const on = funnelItems({ opportunities: opps, converted: [], meetings: 0, settings: { autopilot_on: true, autopilot_test_email: 'me@x.in', email_via: 'brevo' } });
+  assert.deepEqual(on.map((i) => i.kind).sort(), ['no_ai', 'replies_blind', 'test_mode']);
+  const good = funnelItems({ opportunities: opps, converted: [], meetings: 0, settings: { autopilot_on: true, email_via: 'gmail', ai_base_url: 'https://x/v1' } });
+  assert.deepEqual(good, []);
 });

@@ -22,7 +22,7 @@ export const STATUS = {
 };
 
 // standard minutes between runs (same numbers as agent_default_minutes in 027_health_cleardata.sql)
-export const DEFAULT_MINUTES = { orchestrator: 10080, web_scout: 60, opportunity_finder: 60, lead_qualifier: 180, sales_rep: 15, meeting_scheduler: 5, sales_manager: 240, assistant: 30, health_monitor: 360 };
+export const DEFAULT_MINUTES = { orchestrator: 10080, web_scout: 30, opportunity_finder: 20, lead_qualifier: 180, sales_rep: 15, meeting_scheduler: 5, sales_manager: 240, assistant: 30, health_monitor: 360 };
 
 export const everyText = (m) => {
   if (m >= 1440) { const d = Math.round(m / 1440); return d === 1 ? 'every day' : `every ${d} days`; }
