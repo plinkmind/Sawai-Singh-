@@ -2,6 +2,34 @@
 
 How to install an update: [docs/UPGRADE.md](docs/UPGRADE.md).
 
+## 2.5 — only important opportunities, and feedback from clients (December 2026)
+
+Run `036_feedback_quality.sql` in the SQL Editor, then redeploy **finder** and **notify**, and publish the website.
+
+**Only important opportunities**
+- A match now needs a real product term ("VR lab", "drone survey", "360 tour"). Everyday words such as "school", "hospital", "property" or "army" only support a match; on their own they no longer make one.
+- Words found in any news story ("budget", "contract", "challenge", "agency", "proposal") no longer count as "wants to buy". Without a real buying signal (a tender, RFP, quotation or a direct request) an item scores at most 40.
+- News, launches, events, awards, finished contracts, jobs, courses and admissions are pushed down hard.
+- With an AI connected, an item is saved only when the AI calls it a good fit (a "maybe" only for a tender or RFP). Items the AI had no time for are checked on the next run instead of being saved unchecked, as happened before. Rejected items are remembered as "Not relevant", so they are never checked or paid for twice.
+- Without an AI, an item needs a clear buying signal and a high score.
+- Tenders whose closing date has passed are skipped.
+- Minimum match: 35 → 55. The Sales Manager's advice stays between 45 and 75.
+- The AI screening is stricter: news, policy, finished projects, expired tenders and competitors are "no"; when unsure it says "maybe".
+- One-time tidy: opportunities saved under the old rules with no buying signal (or a weak match) that nobody worked on move to **Not relevant**. Nothing is deleted: select them there and use **Move back to New**.
+- **Organisations** has its own tab: New shows only people asking to buy; organisations found by Organisation searches are listed separately.
+
+**Feedback from your clients**
+- Every user of every company has a **Feedback** button in the top bar: Idea, Problem, Question or Praise, an optional 1–5 rating, and the page they were on.
+- You get each one at once as an alert in your dashboard and an email to your alert emails (Bot knowledge → Email & alerts).
+- **Settings → Feedback** (owner only) lists every company's feedback with filters and the average rating. Mark it Read, Planned or Done, and answer. The company sees your answer in its Feedback window and gets an alert.
+- Companies only see their own feedback; writing goes through the server, which checks who is sending and limits it to 30 a day per company.
+
+**Fixes**
+- New customer companies no longer start with PlinkMind's description, website and chatbot greeting ("Welcome to PlinkMind…"). Companies created earlier are corrected by the migration; your own company keeps its text.
+- Dialogs are announced to screen readers and their close button has a label.
+- Basic browser protections on every page (Netlify and Vercel).
+- Removed the unused Get Started page. Old update notes, the first setup guides and old check queries moved to `docs/archive/`.
+
 ## 2.3 — converted leads, not just opportunities (December 2026)
 
 Run `035_small_runs.sql` in the SQL Editor, then redeploy **autopilot**, **finder** and **notify**.

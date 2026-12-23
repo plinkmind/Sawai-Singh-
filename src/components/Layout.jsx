@@ -4,6 +4,7 @@ import {
   Home, Target, Users, Sparkles, CalendarDays, Zap, Settings as SettingsIcon, LogOut, Menu, X, Search, Bell, ChevronDown, Building2, KeyRound,
 } from 'lucide-react';
 import Modal from './Modal';
+import FeedbackButton from './Feedback';
 import { supabase, timeAgo } from '../lib/supabase';
 import Logo from '../components/Logo';
 import AlertToasts, { useAlerts } from './AlertToasts';
@@ -185,7 +186,7 @@ export default function Layout({ session }) {
     const load = async () => {
       const now = new Date().toISOString();
       const [opps, leads, chats, meetings] = await Promise.all([
-        supabase.from('opportunities').select('id', { count: 'exact', head: true }).eq('status', 'new'),
+        supabase.from('opportunities').select('id', { count: 'exact', head: true }).eq('status', 'new').neq('kind', 'prospect'),
         supabase.from('leads').select('id', { count: 'exact', head: true }).not('stage', 'in', '("won","lost")'),
         supabase.from('conversations').select('id', { count: 'exact', head: true }).eq('unread', true).neq('status', 'closed'),
         // meetings still ahead, plus requests waiting for a time
@@ -244,6 +245,7 @@ export default function Layout({ session }) {
           <button className="top-btn only-mobile" aria-label="Open menu" onClick={() => setOpen(true)}><Menu size={20} /></button>
           <GlobalSearch />
           <span className="spacer" />
+          <FeedbackButton />
           <AlertsBell version={alertsVersion} />
           <UserMenu session={session} onPassword={() => setPwOpen(true)} />
         </header>

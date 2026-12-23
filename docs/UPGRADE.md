@@ -12,6 +12,22 @@ git add -A && git commit -m "Update" && git push        # Vercel redeploys the a
 
 ---
 
+## To version 2.5: only important opportunities, feedback from clients
+
+1. **Database.** SQL Editor → run `035_small_runs.sql` (if not run yet), then `036_feedback_quality.sql`.
+   036 moves old opportunities with no buying signal to **Not relevant** (nothing is deleted) and corrects
+   customer companies that were given PlinkMind's description and chatbot greeting.
+2. **Functions and app:**
+   ```bash
+   npm run sync:shared
+   npx supabase functions deploy chat finder notify autopilot orchestrator --no-verify-jwt
+   git add -A && git commit -m "2.5: important opportunities, feedback" && git push
+   ```
+3. **Check:** Bot knowledge → Email & alerts has your **alert email** (feedback from clients is emailed there),
+   and Bot knowledge has an **AI** connected (the best filter for opportunities).
+4. **Each offering's keywords** (Settings → Offerings) should name the thing you sell ("VR lab", "drone survey"),
+   not who buys it ("schools"): matches now need one of these.
+
 ## To version 2.4: more ways to reach clients
 
 1. **Database.** SQL Editor → run `034_reach_more.sql`.

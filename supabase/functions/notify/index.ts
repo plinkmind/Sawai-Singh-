@@ -16,6 +16,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, withCors } from "./security.ts";
 import { createCompany, isOwner, listCompanies, OWNER_ONLY, resetCompanyPassword, setCompanyActive } from "./owner.ts";
+import { listFeedback, sendFeedback, updateFeedback } from "./feedback.ts";
 import { requireOrgId, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { emailKey } from "./email.ts";
 import { runAgentTask, type TaskHandler } from "./tasks.ts";
@@ -62,7 +63,7 @@ async function brevo(to: string[], subject: string, text: string, s: Record<stri
     body: JSON.stringify({
       sender: { name: String(s.sender_name || "Sales team"), email: senderEmail },
       to: to.map((email) => ({ email })),
-      replyTo: { email: senderEmail },
+      replyTo: { email: EMAIL_RE.test(String(s.reply_to ?? "")) ? String(s.reply_to) : senderEmail },
       subject,
       textContent: text,
       ...(attachment?.length ? { attachment } : {}),
@@ -375,7 +376,7 @@ async function manage() {
       active: false, manager_note: `Paused by the Sales Manager on ${istClock(now).date}: ${p.rejected} results in 30 days, none accepted. Turn it on again any time.`,
     }).eq("id", p.id);
   }
-  const advice = scoreAdvice(data.opportunities, Number(s.finder_min_score ?? 35));
+  const advice = scoreAdvice(data.opportunities, Number(s.finder_min_score ?? 55));
 
   // tell the team only about urgent things that were not on the previous list
   const { data: prev } = await db.from("agent_reports").select("items").eq("agent", "sales_manager").order("created_at", { ascending: false }).limit(1).maybeSingle();
@@ -721,7 +722,21 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
       : body.action === "owner_create_company" ? await createCompany(plain, body)
       : body.action === "owner_set_company_active" ? await setCompanyActive(plain, body)
       : body.action === "owner_reset_password" ? await resetCompanyPassword(plain, body)
+      : body.action === "owner_feedback" ? await listFeedback(plain)
+      : body.action === "owner_feedback_update" ? await updateFeedback(plain, body)
       : { error: "unknown action" };
+    return json(r, "error" in r ? 400 : 200);
+  }
+
+  // the Feedback button (any user of any company) → the owner of PlinkMind Sales
+  if (body?.action === "send_feedback") {
+    const r = await sendFeedback(plain, member, body, (orgId, subject, text, replyTo) =>
+      runAsOrg(orgId, async () => {
+        const s = await getSettings();
+        const to = alertList(s);
+        if (!to.length) throw new Error("the owner has no alert emails");
+        await brevo(to, subject, text, { ...s, reply_to: replyTo });
+      }));
     return json(r, "error" in r ? 400 : 200);
   }
 

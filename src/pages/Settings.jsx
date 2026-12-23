@@ -2,7 +2,7 @@
 // Daily work is in the main menu, sources and agents in Automation; the rest lives here.
 import { Suspense } from 'react';
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Building2, Boxes, BookOpen, TrendingUp, MailCheck, Users, Code2, Trash2, Briefcase } from 'lucide-react';
+import { Building2, Boxes, BookOpen, TrendingUp, MailCheck, Users, Code2, Trash2, Briefcase, MessageSquare } from 'lucide-react';
 import { useTeam } from '../lib/team';
 
 // Add a settings page here and in App.jsx. admin: true → only admins see it; owner: true → only the owner of the app.
@@ -21,6 +21,7 @@ export const SECTIONS = [
   ] },
   { group: 'PlinkMind', items: [
     { to: '/settings/companies', label: 'Companies', icon: Briefcase, admin: true, owner: true, hint: 'Create and manage customer companies' },
+    { to: '/settings/feedback', label: 'Feedback', icon: MessageSquare, admin: true, owner: true, hint: 'What your customer companies tell you' },
   ] },
   { group: 'Optional', items: [
     { to: '/settings/team', label: 'Team', icon: Users, admin: true },

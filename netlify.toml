@@ -8,9 +8,17 @@
   to = "/index.html"
   status = 200
 
-# The chat page must be embeddable in an iframe on plinkmind.world
+# widget.js is loaded by customer websites
 [[headers]]
   for = "/widget.js"
   [headers.values]
     Access-Control-Allow-Origin = "*"
     Cache-Control = "public, max-age=300"
+
+# basic browser protections for every page
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"

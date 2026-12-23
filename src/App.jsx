@@ -33,6 +33,7 @@ const Team = lazy(() => import('./pages/Team'));
 const WidgetSetup = lazy(() => import('./pages/WidgetSetup'));
 const ClearData = lazy(() => import('./pages/ClearData'));
 const Companies = lazy(() => import('./pages/Companies'));
+const FeedbackInbox = lazy(() => import('./pages/FeedbackInbox'));
 // full-page tools, opened from a lead or a bookmark
 const SavePost = lazy(() => import('./pages/SavePost'));
 const Proposal = lazy(() => import('./pages/Proposal'));
@@ -123,6 +124,7 @@ export default function App() {
             <Route path="widget" element={<AdminOnly><WidgetSetup /></AdminOnly>} />
             <Route path="data" element={<AdminOnly><ClearData /></AdminOnly>} />
             <Route path="companies" element={<AdminOnly><OwnerOnly><Companies /></OwnerOnly></AdminOnly>} />
+            <Route path="feedback" element={<AdminOnly><OwnerOnly><FeedbackInbox /></OwnerOnly></AdminOnly>} />
             <Route path="*" element={<Navigate to="/settings" replace />} />
           </Route>
           {Object.entries(MOVED).map(([from, to]) => <Route key={from} path={from} element={<Redirect to={to} />} />)}

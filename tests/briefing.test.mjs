@@ -55,14 +55,15 @@ test('learning: only automatic searches with 12+ rejects and no accept are pause
   assert.deepEqual(v.flag.map((p) => p.id), ['c']);        // yours: reported, never paused
 });
 
-test('learning: the match threshold is only advised with enough judged results', () => {
-  const mk = (n, status, score = 40) => Array.from({ length: n }, () => ({ match_score: score, status }));
-  assert.equal(scoreAdvice(mk(10, 'dismissed'), 35), null);
-  assert.deepEqual(scoreAdvice([...mk(19, 'waste'), ...mk(1, 'contacted')], 35).to, 40);
-  assert.deepEqual(scoreAdvice([...mk(5, 'dismissed'), ...mk(15, 'contacted')], 35).to, 30);
-  assert.equal(scoreAdvice([...mk(12, 'dismissed'), ...mk(8, 'contacted')], 35), null); // mixed: leave it
-  assert.equal(scoreAdvice(mk(30, 'dismissed', 90), 35), null);                          // far above the line: says nothing about it
-  assert.equal(scoreAdvice(mk(30, 'dismissed', 62), 60), null);                          // never above 60
+test('learning: the match threshold is only advised with enough judged results, between 45 and 75', () => {
+  const mk = (n, status, score = 60) => Array.from({ length: n }, () => ({ match_score: score, status }));
+  assert.equal(scoreAdvice(mk(10, 'dismissed'), 55), null);
+  assert.deepEqual(scoreAdvice([...mk(19, 'waste'), ...mk(1, 'contacted')], 55).to, 60);
+  assert.deepEqual(scoreAdvice([...mk(5, 'dismissed'), ...mk(15, 'contacted')], 55).to, 50);
+  assert.equal(scoreAdvice([...mk(12, 'dismissed'), ...mk(8, 'contacted')], 55), null); // mixed: leave it
+  assert.equal(scoreAdvice(mk(30, 'dismissed', 90), 55), null);                          // far above the line: says nothing about it
+  assert.equal(scoreAdvice(mk(30, 'dismissed', 77), 75), null);                          // never above 75
+  assert.equal(scoreAdvice(mk(30, 'contacted', 47), 45), null);                          // never below 45: news and noise come back
 });
 
 test('daily summary: says what happened, and stays honest on a quiet day', () => {

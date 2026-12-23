@@ -72,6 +72,20 @@ export function extractDeadline(text: string, now = Date.now()): string | null {
   return Number.isFinite(ts) ? new Date(ts).toISOString() : null;
 }
 
+/** True when the text names a closing / last date and every such date has already passed (a closed tender). */
+export function closedAlready(text: string, now = Date.now()): boolean {
+  const t = String(text ?? "").slice(0, 20000);
+  const dates = findDates(t);
+  if (!dates.length) return false;
+  const KEY = /(closing date|closing on|closes on|last date|due date|bid end date|bid submission end|submission end date|end date for submission|last day)/gi;
+  const near: number[] = [];
+  let k: RegExpExecArray | null;
+  while ((k = KEY.exec(t))) {
+    for (const d of dates) if (d.at - k.index >= 0 && d.at - k.index < 80) near.push(d.ts);
+  }
+  return near.length > 0 && near.every((ts) => ts < now - 86400000);
+}
+
 // "Estimated cost: Rs. 45,00,000" → "₹45,00,000"; "₹ 2.5 crore" → "₹2.5 crore"
 export function extractBudget(text: string): string | null {
   const m = String(text ?? "").match(
@@ -162,9 +176,13 @@ export async function aiCheck(ai: AIConfig, item: { title: string; summary: stri
       role: "system",
       content:
         `You screen business opportunities for ${company}, which sells in: ${where}. Its offerings:\n${list}\n\n` +
-        "Decide if the opportunity is a real chance to SELL one of these offerings (a buyer, tender, RFP, requirement or project). " +
-        "Judge by meaning, not by exact words: the buyer may describe the need in different terms. " +
-        'News about a competitor, a job vacancy, a finished project or an unrelated product is "no". ' +
+        "You are strict: the team only wants opportunities worth their time. " +
+        '"yes" ONLY when an identifiable organisation or person is actively trying to buy, hire or procure something one of these offerings delivers, NOW: ' +
+        "an open tender, RFP/RFQ/EOI, a posted requirement or a direct request for a vendor. Judge by meaning, not exact words. " +
+        '"maybe" when it is a buying request but the fit with the offerings is partial, or the buyer is unclear. ' +
+        '"no" for everything else: news, announcements, launches, events, opinion, policy or budget statements, market reports, ' +
+        "a project already awarded or finished, a tender whose deadline has passed, job vacancies, courses, admissions, a competitor's own " +
+        "news or ads, directories and listings, or a need for something we don't sell. When in doubt between yes and maybe, choose maybe. " +
         'Answer ONLY JSON: {"fit":"yes|maybe|no","offering":number of the best matching offering or null,"reason":"max 15 words",' +
         '"buyer":"name of the organisation that wants to buy, or null","deadline":"YYYY-MM-DD or null","budget":"amount with currency or null","email":"contact email written in the text, or null"}',
     },

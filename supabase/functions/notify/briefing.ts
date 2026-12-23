@@ -187,8 +187,9 @@ export function scoreAdvice(opps: any[], minScore: number): { from: number; to: 
   const bad = band.filter((o) => BAD.has(o.status)).length;
   if (good + bad < 20) return null;
   const rejected = bad / (good + bad);
-  if (rejected >= 0.85 && minScore < 60) return { from: minScore, to: Math.min(60, minScore + 5), why: `${Math.round(rejected * 100)}% of the ${good + bad} matches scoring ${minScore}–${minScore + 14}% were rejected` };
-  if (rejected <= 0.4 && minScore > 25) return { from: minScore, to: Math.max(25, minScore - 5), why: `${Math.round((1 - rejected) * 100)}% of the ${good + bad} matches scoring ${minScore}–${minScore + 14}% were accepted, so weaker ones may be worth seeing` };
+  if (rejected >= 0.85 && minScore < 75) return { from: minScore, to: Math.min(75, minScore + 5), why: `${Math.round(rejected * 100)}% of the ${good + bad} matches scoring ${minScore}–${minScore + 14}% were rejected` };
+  // never below 45: under that, news and noise come back (2.5)
+  if (rejected <= 0.4 && minScore > 45) return { from: minScore, to: Math.max(45, minScore - 5), why: `${Math.round((1 - rejected) * 100)}% of the ${good + bad} matches scoring ${minScore}–${minScore + 14}% were accepted, so weaker ones may be worth seeing` };
   return null;
 }
 

@@ -45,7 +45,7 @@ import { enrichOne, enrichPending } from "./enrich.ts";
 import { extractListing, fetchHtml, importSite, pageText, probeUrl } from "./web.ts";
 import { fetchApi, type ApiConfig } from "./api.ts";
 import { parseFeed } from "./feeds.ts";
-import { aiCheck, extractBudget, extractDeadline, extractEmail, pdfLinks, readPdf } from "./smart.ts";
+import { aiCheck, closedAlready, extractBudget, extractDeadline, extractEmail, pdfLinks, readPdf } from "./smart.ts";
 import { loadAIConfig } from "./ai.ts";
 import { directoryById, directoryNames, ownWebsite } from "./directories.ts";
 import { searchKey, wantedSearches } from "./autosearch.ts";
@@ -67,7 +67,10 @@ const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const MAX_AGE_DAYS = 30;
 const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
 const PDFS_PER_RUN = 3;       // tender documents read per run (the heaviest step: memory and CPU)
-const AI_CHECKS_PER_RUN = 30; // AI calls per run: matching new items, and naming the buyer during enrichment
+const AI_CHECKS_PER_RUN = 45; // AI calls per run: checking new items, and naming the buyer during enrichment
+const CANDIDATES_PER_SOURCE = 15; // only the best items of each source are checked and saved
+// Without an AI verdict an item is saved only when the keywords alone are this sure
+const SURE_WITHOUT_AI = 80;
 // Each run is ONE request: on Supabase's Free plan that is 2 s of CPU (and 150 s) for everything in it.
 // Runs are small and frequent instead of big and hourly (Opportunity Finder every 20 min, Web Scout every 30).
 const SOURCES_PER_RUN = 8;    // sources read per run, the ones waiting longest first (the rest next run)
@@ -728,7 +731,7 @@ async function loadBasics() {
   return {
     market: marketOf(s ?? {}),
     offerings: offerings ?? [],
-    minScore: s?.finder_min_score ?? 35,
+    minScore: Math.max(40, Number(s?.finder_min_score ?? 55)),
     autoOn: s?.auto_sources ?? true,
     // when Autopilot is on, the bot decides who becomes a lead (only people who reply with interest)
     autoLeadScore: s?.autopilot_on ? 0 : s?.auto_lead_score ?? 70,
@@ -862,7 +865,9 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
           : [];
         const candidates = [...matched, ...unsure]
           .sort((x, y) => intentRank(y) - intentRank(x) || y.score - x.score)
-          .slice(0, 40);
+          .slice(0, trust ? 40 : CANDIDATES_PER_SOURCE);
+        // items not decided this run (the AI budget ran out): not marked as seen, so they are checked next run
+        const deferred = new Set<string>();
         let saved = 0;
         let pending = 0;
         if (candidates.length) {
@@ -900,6 +905,8 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
               ai_checked: false,
               org_name: null,
             };
+            // a tender whose last date has passed is not an opportunity any more (checked before the AI, to save its budget)
+            if (!trust && closedAlready(text)) continue;
             const v = ask && !trust ? await ask({ title: i.title, summary: i.summary ?? "" }) : null;
             if (v) {
               row.ai_fit = v.fit;
@@ -919,11 +926,30 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
                 aiRescued++;
               } else if (v.fit === "maybe") {
                 row.match_score = 50;
-                aiRescued++;
               }
             }
-            // an unsure item is only kept when the AI said it fits
-            if (!strong && (!v || v.fit === "no")) continue;
+            // Only important opportunities are saved:
+            //   with an AI: only what it calls a good fit ("maybe" only for a tender or RFP)
+            //   without an AI verdict: only a clear buying signal with a very sure keyword match
+            const signal = intentOf(text);
+            if (!trust) {
+              if (v) {
+                if (v.fit === "no" || (v.fit === "maybe" && signal !== "tender" && signal !== "rfp")) {
+                  // kept as "Not relevant" (hidden), so the same item is never checked or paid for again
+                  if (row.status !== "dismissed") aiDismissed++;
+                  row.status = "dismissed";
+                  row.offering_id = row.offering_id ?? i.offering_id ?? src.offering_id ?? offerings[0]?.id ?? null;
+                }
+              } else if (ask) {
+                // an AI is connected but out of budget for this run: decide next run, unless the match is certain
+                if (!(strong && signal && i.score >= SURE_WITHOUT_AI)) {
+                  deferred.add(key);
+                  continue;
+                }
+              } else if (!(strong && signal)) {
+                continue;
+              }
+            }
             if (!row.offering_id) continue;
             const hasContact = hasUsableContact({ email: row.contact_email as string | null, phone: row.contact_phone as string | null });
             if (modern) {
@@ -946,7 +972,8 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
         }
         // remember every item looked at on web pages, so their pages aren't read again next time
         if (src.kind === "webpage" && raw.length) {
-          await db.from("seen_items").upsert(raw.map((i) => ({ key: `${src.id}|${dedupeKey(src, i)}`.slice(0, 1000) })), { onConflict: "key", ignoreDuplicates: true });
+          const seen = raw.filter((i) => !deferred.has(dedupeKey(src, i).slice(0, 1000)));
+          if (seen.length) await db.from("seen_items").upsert(seen.map((i) => ({ key: `${src.id}|${dedupeKey(src, i)}`.slice(0, 1000) })), { onConflict: "key", ignoreDuplicates: true });
         }
         added += saved;
         waitingContact += pending;

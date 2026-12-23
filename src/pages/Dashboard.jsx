@@ -216,7 +216,7 @@ export default function Dashboard() {
     const [leads, opps, oppsNew, recent, upcoming, calls, activity, agents, settings, offerings, email] = await Promise.all([
       supabase.from('leads').select('id, stage, score, assigned_to, temperature, next_step_at, created_at').limit(5000),
       supabase.from('opportunities').select('id, created_at, status').neq('status', 'deleted').gte('created_at', since60).limit(5000),
-      supabase.from('opportunities').select('id', { count: 'exact', head: true }).eq('status', 'new'),
+      supabase.from('opportunities').select('id', { count: 'exact', head: true }).eq('status', 'new').neq('kind', 'prospect'),
       supabase.from('opportunities').select('*').in('status', ['new', 'contacted']).order('created_at', { ascending: false }).limit(4),
       supabase.from('calls').select('id, name, organization, topic, scheduled_at, meet_url').eq('status', 'scheduled').gte('scheduled_at', now).order('scheduled_at').limit(4),
       supabase.from('calls').select('id, created_at, status').neq('status', 'cancelled').gte('created_at', since60).limit(2000),

@@ -226,7 +226,7 @@ export default function Opportunities() {
     shownRef.current = next.length;
     setMore((data ?? []).length === size);
     if (!append) setSelected(new Set());
-    const keys = ['new', 'bot', 'contacted', 'waste', 'dismissed'];
+    const keys = ['new', 'orgs', 'bot', 'contacted', 'waste', 'dismissed'];
     const res = await Promise.all(keys.map((k) => filtered(supabase.from('opportunities').select('id', { count: 'exact', head: true }), k)));
     const c = Object.fromEntries(keys.map((k, i) => [k, res[i].count ?? 0]));
     setCounts(c);
@@ -449,7 +449,8 @@ export default function Opportunities() {
           <b>{selected.size} selected</b>
           <button className="btn sm" onClick={() => setExporting(true)}><Download size={14} /> Download CSV</button>
           <button className="btn sm danger" onClick={() => bulk('deleted')} disabled={deleting}><Trash2 size={14} /> {deleting ? 'Deleting…' : 'Delete'}</button>
-          {tab === 'new' && <button className="btn sm" onClick={() => bulk('dismissed')} disabled={deleting}><X size={14} /> Not relevant</button>}
+          {(tab === 'new' || tab === 'orgs') && <button className="btn sm" onClick={() => bulk('dismissed')} disabled={deleting}><X size={14} /> Not relevant</button>}
+          {tab === 'dismissed' && <button className="btn sm" onClick={() => bulk('new')} disabled={deleting}>Move back to New</button>}
           <button className="btn sm ghost" onClick={() => setSelected(new Set())}>Clear</button>
         </div>
       )}
@@ -465,6 +466,7 @@ export default function Opportunities() {
           {filtersOn ? <>Nothing matches these filters in this tab. <button type="button" className="link" onClick={clearFilters}>Clear filters</button></> : tab === 'new'
             ? <>No new opportunities{contactOnly && hiddenNoContact ? ' with contact details' : ''} yet. Add what you sell in <Link className="link" to="/settings">Settings → Business profile</Link>, then click <b>Find now</b>.</>
             : tab === 'bot' ? 'The bot is not talking with anyone right now. Turn on Autopilot in Bot knowledge.'
+            : tab === 'orgs' ? 'No organisations yet. Web Scout fills this from your Organisation searches (Automation → Organisation searches).'
             : tab === 'waste' ? 'Nothing in Waste. People who say no, or never reply, land here.'
             : 'Nothing here.'}
         </div>

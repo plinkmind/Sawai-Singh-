@@ -10,6 +10,7 @@ import { draftFor } from './drafts';
 
 export const TABS = [
   { key: 'new', label: 'New' },
+  { key: 'orgs', label: 'Organisations' },
   { key: 'bot', label: 'Bot talking' },
   { key: 'contacted', label: 'Contacted' },
   { key: 'waste', label: 'Waste' },
@@ -24,6 +25,9 @@ export const BOT_TALKING = ['emailed', 'sending', 'talking', 'human', 'waiting_o
 
 /** Add the filter for one tab to a Supabase query. */
 export function tabQuery(q, tab) {
+  // New = someone asking to buy (tenders, RFPs, requests); Organisations = companies found by organisation searches
+  if (tab === 'new') return q.eq('status', 'new').neq('kind', 'prospect');
+  if (tab === 'orgs') return q.eq('status', 'new').eq('kind', 'prospect');
   if (tab === 'bot') return q.eq('status', 'contacted').in('bot_stage', BOT_TALKING);
   if (tab === 'contacted') return q.eq('status', 'contacted').or('bot_stage.is.null,bot_stage.eq.lead,bot_stage.eq.no_email');
   return q.eq('status', tab);
@@ -32,6 +36,7 @@ export function tabQuery(q, tab) {
 /** Which tab an opportunity lives in, as a word people understand. */
 export function statusLabel(o) {
   if (o.status === 'contacted') return BOT_TALKING.includes(o.bot_stage) ? 'Bot talking' : 'Contacted';
+  if (o.status === 'new' && o.kind === 'prospect') return 'Organisations';
   return LIST_TABS.find((t) => t.key === o.status)?.label ?? o.status;
 }
 

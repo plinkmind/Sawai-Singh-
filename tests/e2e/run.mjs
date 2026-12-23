@@ -201,6 +201,29 @@ try {
     assert.equal((await call('notify', { action: 'task', task_id: done }, { cron: true })).status, 409);
     console.log(psql(`select agent || ' | ' || level || ' | ' || message from agent_activity where org_id='${ORG2}' order by id`).replace(/^/gm, '        '));
   });
+
+  await step('feedback: a company sends it, only the owner reads it all and answers, the company sees the answer', async () => {
+    const sent = await call('notify', { action: 'send_feedback', kind: 'problem', message: 'The export button does nothing', page: '/opportunities', rating: 3 }, { token: 'tok-acme' });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal(psql(`select org_id || '|' || kind || '|' || status from feedback`), `${ORG2}|problem|new`);
+    // the owner gets an alert in their own dashboard (email needs a Brevo key, which this machine has not)
+    assert.equal(psql(`select count(*) from alerts where org_id='${ORG1}' and title='Problem from Acme Drones'`), '1');
+    assert.equal((await call('notify', { action: 'send_feedback', kind: 'spam', message: 'x' }, { token: 'tok-acme' })).status, 400);
+    // a customer can't read everyone's feedback or answer it
+    assert.equal((await call('notify', { action: 'owner_feedback' }, { token: 'tok-acme' })).status, 403);
+    const list = await call('notify', { action: 'owner_feedback' }, { token: 'tok-owner' });
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    assert.equal(list.body.feedback[0].company, 'Acme Drones');
+    const id = list.body.feedback[0].id;
+    const ans = await call('notify', { action: 'owner_feedback_update', id, reply: 'Fixed in today\'s update, thanks!', status: 'done' }, { token: 'tok-owner' });
+    assert.equal(ans.status, 200, JSON.stringify(ans.body));
+    assert.equal(psql(`select count(*) from alerts where org_id='${ORG2}' and title='PlinkMind answered your feedback'`), '1');
+    // through the database API: Acme reads its own feedback and the answer; it can't write directly
+    const read = (sub) => fetch(`http://127.0.0.1:${GATE}/rest/v1/feedback?select=reply,status`, { headers: { authorization: `Bearer ${jwt({ role: 'authenticated', sub, exp: 4102444800 })}` } }).then((r) => r.json());
+    assert.deepEqual(await read(ACME_USER), [{ reply: "Fixed in today's update, thanks!", status: 'done' }]);
+    const direct = await fetch(`http://127.0.0.1:${GATE}/rest/v1/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${jwt({ role: 'authenticated', sub: ACME_USER, exp: 4102444800 })}` }, body: JSON.stringify({ org_id: ORG1, kind: 'idea', message: 'sneaky' }) });
+    assert.equal(direct.status >= 400, true, 'a member wrote feedback directly');
+  });
 } finally {
   if (failed || process.env.E2E_LOGS) for (const [n, l] of Object.entries(fnLogs)) if (l.trim()) console.log(`--- ${n} log ---\n${l.slice(-1500)}`);
   for (const k of kids) k.kill();

@@ -51,7 +51,7 @@ const EMAIL_FIELDS = [
   { key: 'alert_emails', label: 'Team emails for alerts', placeholder: 'you@yourcompany.com, sales@yourcompany.com', help: 'Comma separated. They get an email when a call is booked and 30 minutes before it.' },
   { key: 'call_hours', label: 'Call times the bot offers (India time)', placeholder: '11:00,15:00,17:00', help: 'Mon–Sat. The bot offers the next 3 free times, at least 2 hours ahead.' },
   { key: 'daily_email_limit', label: 'Max emails you send by hand per day', type: 'number', help: 'Brevo free allows 300/day. Lower protects your email reputation.' },
-  { key: 'finder_min_score', label: 'Opportunity Finder: minimum match %', type: 'number', help: 'Lower = more results, more noise. 35 is a good start.' },
+  { key: 'finder_min_score', label: 'Opportunity Finder: minimum match %', type: 'number', help: 'Only opportunities at or above this are saved. 55 keeps real buying requests; lower brings back news and noise. The AI check (below) is the best filter.' },
   { key: 'auto_lead_score', label: 'Add to Leads automatically from match %', type: 'number', help: 'Used while Autopilot is off. 70 is a good start; 0 turns it off.' },
 ];
 
