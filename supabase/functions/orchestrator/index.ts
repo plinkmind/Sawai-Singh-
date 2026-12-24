@@ -24,7 +24,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { isCronRequest, teamUser, withCors } from "./security.ts";
 import { tenantClient } from "./tenant.ts";
 import { type AgentTask, runAgentTask, taskBeat, type TaskHandler } from "./tasks.ts";
-import { loadAIConfig } from "./ai.ts";
+import { loadAIConfig, modelLabel } from "./ai.ts";
 import { deadline } from "./deadline.ts";
 import { aiProfile, contentHash, crawlSite, icpSummary, planFromProfile, type Profile, rulesProfile } from "./website.ts";
 
@@ -106,7 +106,7 @@ async function analyzeWebsite(task: AgentTask) {
           // the rule-based reading is used if the AI doesn't answer in the time left
           profile = await aiProfile(ai, crawl, Math.max(10000, Math.min(60000, dl.left() - 10000)));
           method = "ai";
-          model = ai.model;
+          model = modelLabel(ai);
         } catch (e) {
           aiProblem = (e as Error).message;
           console.error("AI profile failed, using the rule-based reading:", aiProblem);
@@ -240,6 +240,9 @@ async function tick(orgId: string | null) {
     if (r.error) throw new Error(`${r.error.message} — run 023_agents.sql`);
     recovered = r.data ?? 0;
   }
+  // new companies whose website, offerings and email are all set up now start by themselves, once
+  const auto = await plain.rpc("auto_start_companies", { p_org: orgId });
+  if (auto.error) console.warn("automatic start skipped (run 037_shared_ai.sql):", auto.error.message);
   const planned = await plain.rpc("plan_agent_tasks", { p_org: orgId });
   if (planned.error) throw new Error(`${planned.error.message} — run 023_agents.sql`);
   const claimed = await plain.rpc("claim_agent_tasks", { p_limit: 30, p_worker: worker, p_org: orgId });

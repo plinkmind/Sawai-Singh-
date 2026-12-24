@@ -192,6 +192,10 @@ function agentFindings(s: Snapshot, scheduleDown: boolean): Finding[] {
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// its own model, or the owner's shared one (ai_shared is filled in by index.ts from org_setup)
+// deno-lint-ignore no-explicit-any
+const aiReady = (st: any) => !!st.ai_shared || !!(String(st.ai_base_url ?? "").trim() && String(st.ai_model ?? "").trim());
+
 export function healthCheck(s: Snapshot): Finding[] {
   const out: Finding[] = [];
   const st = s.settings ?? {};
@@ -200,7 +204,7 @@ export function healthCheck(s: Snapshot): Finding[] {
   // ── setup ──
   if (s.offerings === 0) out.push({ id: "no_offerings", level: "problem", area: "setup", link: "/settings",
     title: "Nothing to sell is set up", detail: "Without offerings the agents have nothing to search for and the chatbot has nothing to talk about. Add them in Settings → Business profile." });
-  if (!String(st.ai_base_url ?? "").trim() || !String(st.ai_model ?? "").trim()) out.push({ id: "no_ai", level: "warning", area: "setup", link: "/settings/knowledge",
+  if (!aiReady(st)) out.push({ id: "no_ai", level: "warning", area: "setup", link: "/settings/knowledge",
     title: "No AI model is connected", detail: "The chatbot and the opportunity matching then work on fixed rules only. Connect a model in Settings → Bot knowledge → Autopilot for real conversations and smarter matching." });
   if (s.setupDone && s.offerings > 0 && s.orgState === "stopped") out.push({ id: "stopped", level: "info", area: "automation", link: "/automation",
     title: "The automation is stopped", detail: "No searching, no emails, no summaries. Start it in Automation when you are ready." });
@@ -286,7 +290,7 @@ export function healthCheck(s: Snapshot): Finding[] {
     title: `${s.duplicateLeads} leads share an email or phone with another lead`, detail: "Probably the same person twice. Merge or delete the extra ones." });
 
   // ── how the chatbot converts, and how each agent works ──
-  const aiOn = !!(String(st.ai_base_url ?? "").trim() && String(st.ai_model ?? "").trim());
+  const aiOn = aiReady(st);
   out.push(...chatFindings(s, aiOn), ...agentFindings(s, out.some((f) => f.id === "schedule")));
 
   const rank = { problem: 0, warning: 1, info: 2 } as const;

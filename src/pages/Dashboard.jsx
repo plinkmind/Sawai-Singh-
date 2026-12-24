@@ -313,7 +313,7 @@ export default function Dashboard() {
               ? 'Connect your website and tell the AI what you sell. It then finds people asking for it, qualifies them and manages the sales conversations.'
               : 'Discover new clients, engage prospects and grow your business — automatically!'}</p>
             {needsSetup && isAdmin
-              ? <Link to="/settings" className="btn primary hero-btn"><Rocket size={17} /> Set up in 2 steps <ArrowRight size={16} /></Link>
+              ? <Link to="/settings" className="btn primary hero-btn"><Rocket size={17} /> Set up now <ArrowRight size={16} /></Link>
               : isAdmin
                 ? <Link to="/automation/agents" className="btn primary hero-btn"><Play size={16} fill="currentColor" /> View Live Activity <ArrowRight size={16} /></Link>
                 : <Link to="/opportunities" className="btn primary hero-btn"><Play size={16} fill="currentColor" /> View Opportunities <ArrowRight size={16} /></Link>}

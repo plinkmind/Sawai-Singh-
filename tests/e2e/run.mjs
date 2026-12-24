@@ -224,6 +224,33 @@ try {
     const direct = await fetch(`http://127.0.0.1:${GATE}/rest/v1/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${jwt({ role: 'authenticated', sub: ACME_USER, exp: 4102444800 })}` }, body: JSON.stringify({ org_id: ORG1, kind: 'idea', message: 'sneaky' }) });
     assert.equal(direct.status >= 400, true, 'a member wrote feedback directly');
   });
+
+  await step('new company: works with the owner\'s AI, starts by itself after setup, owner controls the AI', async () => {
+    psql(`update bot_settings set ai_base_url='https://owner-ai.invalid/v1', ai_model='owner-model' where org_id='${ORG1}'`);
+    const t = await call('autopilot', { action: 'test_ai' }, { token: 'tok-acme' });
+    assert.doesNotMatch(JSON.stringify(t.body), /owner-ai|owner-model/);
+    assert.match(JSON.stringify(t.body), /PlinkMind's AI did not answer/);
+    assert.equal(psql(`select calls from ai_usage where org_id='${ORG2}'`), '1');
+    // a wrong Brevo key is refused and nothing is saved
+    assert.equal((await call('autopilot', { action: 'setup_brevo', key: 'short', sender_email: 'a@acme.test' }, { token: 'tok-acme' })).status, 400);
+    assert.equal(psql(`select count(*) from app_secrets where org_id='${ORG2}' and name='brevo_key'`), '0');
+    // setup complete → the next check-in starts it
+    psql(`update organizations set agents_state='stopped', agents_state_at=null where id='${ORG2}'; update org_plans set auto_started_at=null where org_id='${ORG2}';
+      delete from websites where org_id='${ORG2}'; insert into websites (org_id, url, status) values ('${ORG2}', 'https://acme.invalid', 'ready');
+      insert into offerings (org_id, name) values ('${ORG2}', 'Drone survey'); update bot_settings set sender_email='sales@acme.test' where org_id='${ORG2}';
+      insert into app_secrets (org_id, name, secret) values ('${ORG2}', 'brevo_key', 'xkeysib-e2e')`);
+    const k = await call('orchestrator', { action: 'kick' }, { token: 'tok-acme' });
+    assert.equal(k.status, 200, JSON.stringify(k.body));
+    assert.equal(psql(`select agents_state from organizations where id='${ORG2}'`), 'running');
+    assert.equal(psql(`select autopilot_on from bot_settings where org_id='${ORG2}'`), 't');
+    // the owner sees it and switches the shared AI off; the company can't do that itself
+    const list = await call('notify', { action: 'owner_companies' }, { token: 'tok-owner' });
+    const c = list.body.companies.find((x) => x.id === ORG2);
+    assert.equal(c.shared_ai, true); assert.equal(c.setup.ai, 'shared'); assert.equal(c.setup.email, true);
+    assert.equal((await call('notify', { action: 'owner_set_plan', org_id: ORG2, ai_daily_limit: 9999 }, { token: 'tok-acme' })).status, 403);
+    assert.equal((await call('notify', { action: 'owner_set_plan', org_id: ORG2, shared_ai: false }, { token: 'tok-owner' })).status, 200);
+    assert.equal(psql(`select org_setup('${ORG2}')->>'ai' is null`), 't');
+  });
 } finally {
   if (failed || process.env.E2E_LOGS) for (const [n, l] of Object.entries(fnLogs)) if (l.trim()) console.log(`--- ${n} log ---\n${l.slice(-1500)}`);
   for (const k of kids) k.kill();

@@ -12,6 +12,20 @@ git add -A && git commit -m "Update" && git push        # Vercel redeploys the a
 
 ---
 
+## To version 2.6: clients work with your AI and start by themselves
+
+1. **Database.** SQL Editor → run `037_shared_ai.sql` (after 036).
+2. **Functions and app:**
+   ```bash
+   npm install
+   npm run sync:shared
+   npx supabase functions deploy chat finder notify autopilot orchestrator --no-verify-jwt
+   git add -A && git commit -m "2.6: shared AI, automatic start" && git push
+   ```
+3. **Your own company:** Bot knowledge → Autopilot has your AI address, model and key, and **Test AI** works. This is the AI every company uses.
+4. **Replies (recommended):** connect a reply domain there too (docs/AUTOPILOT.md, step 4). New companies then share it.
+5. **Try it:** Settings → Companies → New company, sign in as that company in a private window, and do the three steps.
+
 ## To version 2.5: only important opportunities, feedback from clients
 
 1. **Database.** SQL Editor → run `035_small_runs.sql` (if not run yet), then `036_feedback_quality.sql`.

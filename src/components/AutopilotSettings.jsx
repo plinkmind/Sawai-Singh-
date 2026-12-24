@@ -69,8 +69,13 @@ export default function AutopilotSettings() {
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState('');
   const [aiTest, setAiTest] = useState(null);
+  const [setup, setSetup] = useState(null); // my_setup(): is the AI included, how much of it is used today
+  const [ownAi, setOwnAi] = useState(false);
 
-  const load = () => supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle().then(({ data }) => setS(data ?? {}));
+  const load = () => supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle().then(({ data }) => {
+    setS(data ?? {});
+    supabase.rpc('my_setup').then((r) => setSetup(r.data ?? null));
+  });
   useEffect(() => { load(); }, []);
   // opened from a link to /knowledge#autopilot → scroll to this card
   const ready = !!s;
@@ -142,7 +147,8 @@ export default function AutopilotSettings() {
   };
 
   if (!s) return null;
-  const mode = s.ai_base_url && s.ai_model ? `AI: ${s.ai_model}` : 'Simple rules (no AI)';
+  const included = setup?.ai === 'shared';
+  const mode = s.ai_base_url && s.ai_model ? `AI: ${s.ai_model}` : included ? 'AI included' : 'Simple rules (no AI)';
 
   return (
     <form className="card autopilot" id="autopilot" onSubmit={save}>
@@ -161,8 +167,14 @@ export default function AutopilotSettings() {
         {mainFields.map((f) => <Field key={f.key} field={f} value={s[f.key]} onChange={set} />)}
       </div>
 
-      <h3 className="ap-sub">AI model (optional, free with Ollama)</h3>
-      <div className="form-grid">
+      <h3 className="ap-sub">{included ? 'AI' : 'AI model (optional, free with Ollama)'}</h3>
+      {included && (
+        <p className="small">
+          <CheckCircle2 size={13} className="inline-icon green-text" /> <b>AI is included</b>, there is nothing to set up. Used today: {setup.ai_used} of {setup.ai_limit} requests.{' '}
+          {!ownAi && <button type="button" className="link-btn" onClick={() => setOwnAi(true)}>Use my own AI key instead</button>}
+        </p>
+      )}
+      {(!included || ownAi) && <div className="form-grid">
         {aiFields.map((f) => <Field key={f.key} field={f} value={s[f.key]} onChange={set} />)}
         <label className="field">
           <span><KeyRound size={13} className="inline-icon" /> AI key (only for Groq / OpenRouter / Gemini)</span>
@@ -170,7 +182,7 @@ export default function AutopilotSettings() {
             placeholder={s.ai_has_key ? '•••••••• key saved — leave empty to keep it' : 'Not needed for Ollama'} />
           {s.ai_has_key && <small><button type="button" className="link-btn" onClick={removeKey}>Remove saved key</button></small>}
         </label>
-      </div>
+      </div>}
       {aiTest && (
         <div className={aiTest.error ? 'error' : 'ap-test'}>
           {aiTest.error ? `AI test failed: ${aiTest.error}` : (
@@ -192,6 +204,7 @@ export default function AutopilotSettings() {
           <span>Status</span>
           <div className="small">{s.inbound_connected
             ? <span className="green-text"><CheckCircle2 size={13} className="inline-icon" /> Connected — replies reach the bot by themselves</span>
+            : setup?.replies === 'shared' ? <span className="green-text"><CheckCircle2 size={13} className="inline-icon" /> Included — replies reach the bot by themselves</span>
             : <span className="muted">Not connected — replies come to your sender inbox; paste them in the Inbox</span>}</div>
         </div>
       </div>
@@ -218,7 +231,7 @@ export default function AutopilotSettings() {
 
       <div className="row-end">
         {msg && <span className="small muted">{msg}</span>}
-        <button type="button" className="btn" onClick={testAI} disabled={!!busy || !s.ai_base_url}><FlaskConical size={15} /> {busy === 'ai' ? 'Testing…' : 'Test AI'}</button>
+        <button type="button" className="btn" onClick={testAI} disabled={!!busy || !(s.ai_base_url || included)}><FlaskConical size={15} /> {busy === 'ai' ? 'Testing…' : 'Test AI'}</button>
         <button type="button" className="btn" onClick={connect} disabled={!!busy}><Mail size={15} /> {busy === 'connect' ? 'Connecting…' : 'Connect replies'}</button>
         <button type="button" className="btn" onClick={runNow} disabled={!!busy}><Play size={15} /> {busy === 'run' ? 'Running…' : 'Run bot now'}</button>
         <button className="btn primary" disabled={!!busy}>{busy === 'save' ? 'Saving…' : 'Save autopilot'}</button>

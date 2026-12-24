@@ -2,13 +2,15 @@
 //
 //   1. Connect your website      → the AI reads it and learns what you sell, to whom, where
 //   2. Tell the AI what you sell → your offerings (filled in from the website; correct them here)
-//   3. Start automation          → the agents find people asking for it, qualify them and talk to them
+//   3. Connect Brevo             → emails go out from the company's own address (customer companies only)
+//   4. Automation                → the agents find people asking for it, qualify them and talk to them.
+//                                  In a new company it starts by itself once 1–3 are done (037_shared_ai.sql).
 //
 // Where you sell is one optional choice (local / a country / worldwide), suggested from
 // the website. No city is needed for the agents to start finding buyers.
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Globe, Boxes, Rocket, RefreshCw, Loader2, Plus, CheckCircle2, AlertTriangle, Play, Pause, Square, MapPin, Search, Trash2 } from 'lucide-react';
+import { Globe, Boxes, Rocket, RefreshCw, Loader2, Plus, CheckCircle2, AlertTriangle, Play, Pause, Square, MapPin, Search, Trash2, Mail } from 'lucide-react';
 import { supabase, timeAgo, fmtDateTime } from '../lib/supabase';
 import { useTeam } from '../lib/team';
 import { invokeFn } from '../components/AutopilotSettings';
@@ -47,7 +49,10 @@ const chips = (list) => (list?.length
   : <span className="muted small">Not found on the website</span>);
 
 export default function BusinessProfile() {
-  const { org, reload: reloadTeam } = useTeam();
+  const { org, isOwner, reload: reloadTeam } = useTeam();
+  const [setup, setSetup] = useState(null); // my_setup(): ai, replies, email, auto_start…
+  const [brevo, setBrevo] = useState({ key: '', sender_email: '', sender_name: '' });
+  const [editBrevo, setEditBrevo] = useState(false);
   const [s, setS] = useState(null);
   const [offerings, setOfferings] = useState([]);
   const [site, setSite] = useState(null);
@@ -66,7 +71,7 @@ export default function BusinessProfile() {
   const flash = (t) => { setNotice(t); setTimeout(() => setNotice(''), 7000); };
 
   const load = useCallback(async () => {
-    const [st, off, w, p, i, a, ps] = await Promise.all([
+    const [st, off, w, p, i, a, ps, ms] = await Promise.all([
       supabase.from('bot_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('offerings').select('*').order('created_at'),
       supabase.from('websites').select('*').maybeSingle(),
@@ -74,6 +79,7 @@ export default function BusinessProfile() {
       supabase.from('ideal_customer_profiles').select('*').maybeSingle(),
       supabase.from('agents').select('kind, status, waiting_for, last_error, last_activity_at'),
       supabase.from('prospect_searches').select('id', { count: 'exact', head: true }).eq('auto', true),
+      supabase.rpc('my_setup'),
     ]);
     if (st.error) setError(st.error.message);
     const settings = st.data ?? { id: 1 };
@@ -84,6 +90,8 @@ export default function BusinessProfile() {
     setIcp(i.data ?? null);
     setAgents(a.data ?? []);
     setAutoSearches(ps.count ?? 0);
+    setSetup(ms.data ?? null);
+    setBrevo((cur) => (cur.sender_email || cur.sender_name ? cur : { ...cur, sender_email: settings.sender_email ?? '', sender_name: settings.sender_name ?? '' }));
     setUrl((cur) => cur || w.data?.url || settings.website_url || settings.website || '');
     setMarket((cur) => cur ?? {
       scope: settings.target_market || (String(settings.target_cities ?? '').trim() ? 'local' : 'country'),
@@ -125,6 +133,19 @@ export default function BusinessProfile() {
     flash('Reading your website. This takes about a minute; your offerings appear below when it is done.');
   });
 
+  // ── Brevo
+  const connectBrevo = (e) => {
+    e.preventDefault();
+    act('brevo', async () => {
+      await saveMarket(); // connecting Brevo may start the automation: it must use the market chosen below
+      const r = await invokeFn('autopilot', { action: 'setup_brevo', ...brevo });
+      setBrevo((b) => ({ ...b, key: '' }));
+      setEditBrevo(false);
+      if (r.started) await kick();
+      flash(r.started ? 'Brevo is connected and your automation has started. The first opportunities usually appear within a few minutes.' : 'Brevo is connected ✓');
+    });
+  };
+
   // ── step 2
   const val = (o, k) => draft[o.id]?.[k] ?? o[k] ?? '';
   const set = (o, k, v) => setDraft((d) => ({ ...d, [o.id]: { ...(d[o.id] ?? {}), [k]: v } }));
@@ -153,8 +174,10 @@ export default function BusinessProfile() {
   const active = offerings.filter((o) => o.active !== false);
   const state = org?.agents_state ?? 'stopped';
   const running = state === 'running';
+  const missing = [!site && 'your website', active.length === 0 && 'what you sell', !setup?.email && 'Brevo'].filter(Boolean);
+  const willStart = !isOwner && setup?.auto_start && !running && state === 'stopped' && !org?.agents_state_at;
 
-  // ── step 3
+  // ── automation
   const saveMarket = async () => {
     const patch = {
       target_market: market.scope,
@@ -203,7 +226,9 @@ export default function BusinessProfile() {
       <div className="page-head">
         <div>
           <h1>Business profile</h1>
-          <p className="muted">Two things to tell the AI, then one button. It finds people asking for what you sell, qualifies them and manages the sales conversations.</p>
+          <p className="muted">{willStart
+            ? 'Add your website, what you sell and your Brevo account. Then the AI starts by itself: it finds people asking for what you sell, writes to them and answers their replies.'
+            : 'Tell the AI about your business. It finds people asking for what you sell, qualifies them and manages the sales conversations.'}</p>
         </div>
         <span className={`tag ${running ? 'green-tag' : 'muted-tag'}`}>Automation: {stateText(state)}</span>
       </div>
@@ -221,7 +246,7 @@ export default function BusinessProfile() {
         {site?.status === 'error' && <div className="error"><AlertTriangle size={14} className="inline-icon" /> {site.last_error}</div>}
         {site?.last_crawled_at && (
           <p className="small muted">Last read {fmtDateTime(site.last_crawled_at)} · {site.pages_read} pages
-            {profile?.method === 'rules' ? <> · basic reading. <Link className="link" to="/settings/knowledge#autopilot">Connect an AI model</Link> for a fuller profile and smarter matching.</> : profile?.model ? ` · read with ${profile.model}` : ''}
+            {profile?.method === 'rules' ? setup?.ai ? ' · basic reading. Press Read again for a fuller profile with AI.' : <> · basic reading. <Link className="link" to="/settings/knowledge#autopilot">Connect an AI model</Link> for a fuller profile and smarter matching.</> : profile?.model ? ` · read with ${profile.model}` : ''}
           </p>
         )}
         {profile && (
@@ -275,7 +300,47 @@ export default function BusinessProfile() {
         </form>
       </Step>
 
-      <Step n={3} icon={Rocket} title="Start automation" done={running}>
+      {!isOwner && (
+        <Step n={3} icon={Mail} title="Connect your Brevo account" done={!!setup?.email}>
+          <p className="small muted" style={{ marginTop: 0 }}>Emails to clients go out from your own address through Brevo (free: 300 emails a day).</p>
+          {setup?.email && !editBrevo ? (
+            <div className="row">
+              <span className="small"><CheckCircle2 size={14} className="inline-icon green-text" /> {setup.replies === 'gmail' ? 'Gmail is connected' : <>Connected · emails come from <b>{s.sender_email}</b></>}</span>
+              {setup.replies !== 'gmail' && <button className="btn sm ghost" onClick={() => setEditBrevo(true)}>Change</button>}
+            </div>
+          ) : (
+            <form onSubmit={connectBrevo}>
+              <ol className="small brevo-steps">
+                <li>Sign in at <a className="link" href="https://app.brevo.com" target="_blank" rel="noreferrer">app.brevo.com</a> (a free account is enough).</li>
+                <li>Open <b>Senders, domains</b>, add the address your emails should come from, and click the link Brevo sends you.</li>
+                <li>Open <b>SMTP &amp; API → API keys</b>, create a key, and paste it here.</li>
+              </ol>
+              <div className="form-grid">
+                <label className="field"><span>Send emails from</span><input type="email" required value={brevo.sender_email} placeholder="sales@yourcompany.com" onChange={(e) => setBrevo({ ...brevo, sender_email: e.target.value })} /></label>
+                <label className="field"><span>Sender name</span><input value={brevo.sender_name} placeholder="Your company" onChange={(e) => setBrevo({ ...brevo, sender_name: e.target.value })} /></label>
+                <label className="field"><span>Brevo API key</span><input type="password" autoComplete="new-password" required value={brevo.key} placeholder="xkeysib-…" onChange={(e) => setBrevo({ ...brevo, key: e.target.value })} /></label>
+              </div>
+              {willStart && missing.length === 1 && missing[0] === 'Brevo' && (
+                <p className="small">Connecting Brevo completes the setup, so <b>automation starts right away</b>: the AI emails up to {s.autopilot_daily_limit ?? 20} matching buyers a day from this address, and follows up. You can pause it any time.</p>
+              )}
+              <div className="row">
+                <button className="btn primary" disabled={!!busy}>{busy === 'brevo' ? <><Loader2 size={16} className="spin" /> Checking with Brevo…</> : <><Mail size={16} /> Connect Brevo</>}</button>
+                {editBrevo && <button type="button" className="btn ghost" onClick={() => setEditBrevo(false)}>Cancel</button>}
+              </div>
+            </form>
+          )}
+          {setup?.email && !setup.replies && (
+            <p className="small muted" style={{ marginBottom: 0 }}>Clients&apos; answers arrive in {s.sender_email || 'your mailbox'}, where the AI can&apos;t read them. To let it answer by itself, connect <Link className="link" to="/settings/knowledge#email">Gmail</Link> or a <Link className="link" to="/settings/knowledge#autopilot">reply domain</Link>.</p>
+          )}
+        </Step>
+      )}
+
+      <Step n={isOwner ? 3 : 4} icon={Rocket} title={willStart ? 'Automation starts by itself' : 'Start automation'} done={running}>
+        {willStart && (
+          <div className="onotice" role="status">{missing.length
+            ? <>Still needed: <b>{missing.join(', ')}</b>. Then the agents start by themselves.</>
+            : reading ? 'Reading your website. The agents start as soon as that is done.' : 'Everything is set up. The agents start within two minutes.'}</div>
+        )}
         <div className="p-label"><MapPin size={12} className="inline-icon" /> Where do you want to sell? (optional)</div>
         <div className="market-pick" role="radiogroup" aria-label="Target market">
           {MARKETS.map((m) => (
@@ -321,7 +386,12 @@ export default function BusinessProfile() {
         )}
 
         <div className="start-bar">
-          {!running ? (
+          {willStart ? (
+            <>
+              <button className="btn" onClick={() => act('save', async () => { await saveMarket(); flash('Saved.'); })} disabled={!!busy}>Save market</button>
+              {!setup?.email && <button className="btn ghost" onClick={start} disabled={!!busy || active.length === 0}>Start searching now, without emails</button>}
+            </>
+          ) : !running ? (
             <button className="btn primary start-btn" onClick={start} disabled={!!busy || active.length === 0}>
               {busy === 'start' ? <Loader2 size={18} className="spin" /> : <Play size={18} />} {state === 'paused' ? 'Resume automation' : 'Start automation'}
             </button>
@@ -351,7 +421,7 @@ export default function BusinessProfile() {
         {problems.map((a) => <div key={a.kind} className="error small"><AlertTriangle size={13} className="inline-icon" /> {a.last_error}</div>)}
         {waiting.map((a) => <div key={a.kind} className="owarn small">{a.waiting_for}</div>)}
         <p className="small muted" style={{ marginBottom: 0 }}>
-          Emails to prospects are sent only when Autopilot is on: <Link className="link" to="/settings/knowledge#autopilot">Bot knowledge → Autopilot</Link>.
+          {!willStart && <>Emails to prospects are sent only when Autopilot is on: <Link className="link" to="/settings/knowledge#autopilot">Bot knowledge → Autopilot</Link>. </>}
           Each agent’s status and log: <Link className="link" to="/automation/agents">AI agents</Link>.
         </p>
       </Step>

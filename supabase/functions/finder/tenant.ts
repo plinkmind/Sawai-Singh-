@@ -30,7 +30,7 @@ export const TENANT_TABLES = new Set([
   "owner_questions", "lead_events",
 ]);
 // tables shared by all organisations (queried as they are)
-export const GLOBAL_TABLES = new Set(["organizations", "team_members", "org_invites", "rate_hits", "feedback"]); // feedback: every company → the owner (each row names its org_id)
+export const GLOBAL_TABLES = new Set(["organizations", "team_members", "org_invites", "rate_hits", "feedback", "org_plans", "ai_usage"]); // feedback: every company → the owner (each row names its org_id)
 // database functions that take the organisation as p_org
 export const ORG_RPCS = new Set(["source_scoreboard"]);
 

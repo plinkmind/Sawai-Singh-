@@ -15,7 +15,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, withCors } from "./security.ts";
-import { createCompany, isOwner, listCompanies, OWNER_ONLY, resetCompanyPassword, setCompanyActive } from "./owner.ts";
+import { createCompany, isOwner, listCompanies, OWNER_ONLY, resetCompanyPassword, setCompanyActive, setCompanyPlan } from "./owner.ts";
 import { listFeedback, sendFeedback, updateFeedback } from "./feedback.ts";
 import { requireOrgId, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { emailKey } from "./email.ts";
@@ -47,6 +47,12 @@ const fmtIST = (iso: string) =>
 async function getSettings() {
   const { data } = await db.from("bot_settings").select("*").eq("id", 1).maybeSingle();
   return data ?? {};
+}
+
+// The settings plus what the company gets from the owner: the shared AI and the shared reply domain (037)
+async function settingsWithShared() {
+  const [s, { data: setup }] = await Promise.all([getSettings(), plain.rpc("org_setup", { p_org: requireOrgId() })]);
+  return { ...s, ai_shared: setup?.ai === "shared", replies_shared: setup?.replies === "shared" };
 }
 
 const alertList = (s: Record<string, unknown>) =>
@@ -365,7 +371,7 @@ async function manage() {
   const { data: convertedLeads } = ids.length
     ? await db.from("leads").select("name, organization, phone, email, stage").in("id", ids).neq("stage", "lost")
     : { data: [] };
-  const funnelData = { opportunities: funOpps.data ?? [], converted: convertedLeads ?? [], meetings: meetings.error ? 0 : meetings.count ?? 0, settings: s };
+  const funnelData = { opportunities: funOpps.data ?? [], converted: convertedLeads ?? [], meetings: meetings.error ? 0 : meetings.count ?? 0, settings: await settingsWithShared() };
   const funnel = funnelOf(funnelData);
   const items = [...funnelItems(funnelData), ...managerItems(data, now)];
 
@@ -496,7 +502,7 @@ async function healthSnapshot(now: number): Promise<Snapshot> {
   const ago = (ms: number) => new Date(now - ms).toISOString();
   const [org, s, offerings, agents, stuck, finished, website, humans, chatErr, calls, expired, leads] = await Promise.all([
     plain.from("organizations").select("agents_state").eq("id", requireOrgId()).maybeSingle(),
-    getSettings(),
+    settingsWithShared(),
     db.from("offerings").select("id", { count: "exact", head: true }).eq("active", true),
     db.from("agents").select("kind, status, last_error, last_error_at, last_activity_at, paused, every_minutes, waiting_for"),
     db.from("agent_tasks").select("id", { count: "exact", head: true }).eq("status", "running").lt("locked_at", ago(20 * 60000)),
@@ -721,6 +727,7 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
     const r: any = body.action === "owner_companies" ? await listCompanies(plain)
       : body.action === "owner_create_company" ? await createCompany(plain, body)
       : body.action === "owner_set_company_active" ? await setCompanyActive(plain, body)
+      : body.action === "owner_set_plan" ? await setCompanyPlan(plain, body)
       : body.action === "owner_reset_password" ? await resetCompanyPassword(plain, body)
       : body.action === "owner_feedback" ? await listFeedback(plain)
       : body.action === "owner_feedback_update" ? await updateFeedback(plain, body)

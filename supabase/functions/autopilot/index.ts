@@ -29,8 +29,9 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ADMIN_ONLY, isCronRequest, type TeamUser, teamUser, validWebhookKey, webhookKey, withCors } from "./security.ts";
-import { runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
+import { currentOrgId, orgScratch, runAsOrg, runForOrgs, tenantClient } from "./tenant.ts";
 import { emailKey } from "./email.ts";
+import { brevoInput, brevoProblem } from "./brevoSetup.ts";
 import { runAgentTask, stopRequested, type TaskHandler } from "./tasks.ts";
 import { deadline } from "./deadline.ts";
 import { aiChat, loadAIConfig, parseJsonLoose, type AIConfig } from "./ai.ts";
@@ -75,7 +76,26 @@ const reSubject = (s: string) => (/^re:/i.test(s) ? s : `Re: ${s}`).slice(0, 200
 // ───────────── settings & knowledge ─────────────
 async function getSettings(): Promise<any> {
   const { data } = await db.from("bot_settings").select("*").eq("id", 1).maybeSingle();
-  return data ?? {};
+  const s = data ?? {};
+  if (!(s.inbound_connected && s.reply_domain) && !viaGmail(s)) s.shared_reply_domain = await sharedReplyDomain();
+  return s;
+}
+
+// The owner's Brevo reply domain, for a company that may use it (037). Every reply address carries its
+// conversation's own code, so inbound() finds the right company.
+async function sharedReplyDomain(): Promise<string | null> {
+  const box = orgScratch<{ v?: string | null }>("shared-reply-domain", () => ({}));
+  if (box.v === undefined) {
+    box.v = null;
+    const org = currentOrgId();
+    const { data: setup } = org ? await plain.rpc("org_setup", { p_org: org }) : { data: null };
+    if (setup?.replies === "shared") {
+      const { data: boss } = await plain.from("organizations").select("id").eq("is_default", true).maybeSingle();
+      const { data: b } = await plain.from("bot_settings").select("reply_domain").eq("org_id", boss?.id).maybeSingle();
+      box.v = String(b?.reply_domain ?? "").trim().toLowerCase() || null;
+    }
+  }
+  return box.v;
 }
 
 async function loadKnowledge() {
@@ -129,7 +149,9 @@ async function sentToday(): Promise<number> {
 
 // ───────────── email ─────────────
 const replyAddress = (s: any, token: string) =>
-  s.inbound_connected && s.reply_domain ? `r-${token}@${String(s.reply_domain).trim().toLowerCase()}` : String(s.sender_email);
+  s.inbound_connected && s.reply_domain ? `r-${token}@${String(s.reply_domain).trim().toLowerCase()}`
+    : s.shared_reply_domain ? `r-${token}@${s.shared_reply_domain}`
+    : String(s.sender_email);
 
 // short and clean in the email: /c/<token> opens the chat with "Book a call" (src/App.jsx)
 const bookingLink = (token: string) => `${SITE_URL}/c/${token}`;
@@ -319,6 +341,7 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
 
   let perRun = Math.min(5, budget.left);
   const dl = deadline(); // stop before Supabase's time limit; the rest go out on the next run
+  let aiDown = false;
   for (const opp of opps ?? []) {
     const email = String(opp.contact_email ?? "").trim().toLowerCase();
     if (!EMAIL_RE.test(email)) {
@@ -354,6 +377,10 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
       continue;
     }
 
+    // the shared AI is out for now (daily allowance, or no answer): wait for its buyer check instead of
+    // emailing somebody nobody checked
+    if (aiDown && opp.ai_fit !== "yes") continue;
+
     // claim it, so two runs never email the same opportunity
     const { data: claimed } = await db.from("opportunities").update({ bot_stage: "sending" }).eq("id", opp.id).is("bot_stage", null).select("id");
     if (!claimed?.length) continue;
@@ -368,6 +395,13 @@ async function contactNew(s: any, k: any, ai: AIConfig | null, budget: { left: n
         personal = cleanPersonal(parseJsonLoose(await aiChat(ai, personalPrompt(ctx), { json: true, maxTokens: 320, timeoutMs: 30000 })));
       } catch (e) {
         out.ai_error = (e as Error).message;
+        if (ai.shared) {
+          aiDown = true;
+          if (opp.ai_fit !== "yes") {
+            await db.from("opportunities").update({ bot_stage: null }).eq("id", opp.id);
+            continue;
+          }
+        }
       }
     }
     // already judged: "no" by the finder's AI → no email; "yes" (by the finder's AI, or approved by you) → email
@@ -1575,7 +1609,7 @@ async function logEmail(row: Record<string, any>) {
 }
 
 // changes to setup that only an admin may make
-const ADMIN_ACTIONS = new Set(["save_ai_key", "save_secret", "connect_tracking", "connect_replies", "test_calendar", "gmail_save_client", "gmail_auth_url", "gmail_disconnect"]);
+const ADMIN_ACTIONS = new Set(["save_ai_key", "setup_brevo", "save_secret", "connect_tracking", "connect_replies", "test_calendar", "gmail_save_client", "gmail_auth_url", "gmail_disconnect"]);
 
 Deno.serve(withCors(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -1687,6 +1721,24 @@ async function handle(body: any, member: TeamUser): Promise<Response> {
         else await db.from("app_secrets").delete().eq("name", "ai_key");
         await db.from("bot_settings").update({ ai_has_key: !!key }).eq("id", 1);
         return json({ ok: true, has_key: !!key });
+      }
+      // Business profile → "Connect Brevo": key and sender in one step, checked with Brevo first
+      case "setup_brevo": {
+        const v = brevoInput(body);
+        if ("error" in v) return json(v, 400);
+        const problem = await brevoProblem(v);
+        if (problem) return json({ error: problem }, 400);
+        const { error: e1 } = await db.from("app_secrets").upsert({ name: "brevo_key", secret: v.key, updated_at: new Date(Date.now()).toISOString() });
+        if (e1) return json({ error: e1.message }, 400);
+        const { data: cur } = await db.from("bot_settings").select("has_secret, alert_emails").eq("id", 1).maybeSingle();
+        const { error: e2 } = await db.from("bot_settings").update({
+          has_secret: { ...(cur?.has_secret ?? {}), brevo_key: true }, sender_email: v.sender, email_via: "brevo",
+          ...(v.name ? { sender_name: v.name } : {}),
+          ...(String(cur?.alert_emails ?? "").trim() ? {} : { alert_emails: user }),
+        }).eq("id", 1);
+        if (e2) return json({ error: e2.message }, 400);
+        const { data: started } = await plain.rpc("auto_start_companies", { p_org: member.org_id });
+        return json({ ok: true, started: Number(started ?? 0) > 0 });
       }
       // tokens for Channels / Google Calendar, stored server-side only
       case "save_secret": {

@@ -67,6 +67,7 @@ const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const MAX_AGE_DAYS = 30;
 const FOLLOW_PER_SOURCE = 8; // item pages read per source per run (keeps visits polite)
 const PDFS_PER_RUN = 3;       // tender documents read per run (the heaviest step: memory and CPU)
+const AI_SHARE = 0.7; // on the shared AI, searching may use 70% of the day's limit; the rest is kept for chats and replies
 const AI_CHECKS_PER_RUN = 45; // AI calls per run: checking new items, and naming the buyer during enrichment
 const CANDIDATES_PER_SOURCE = 15; // only the best items of each source are checked and saved
 // Without an AI verdict an item is saved only when the keywords alone are this sure
@@ -599,7 +600,7 @@ async function savePost(body: any) {
     deadline: extractDeadline(full), budget: extractBudget(full),
   };
   if (await hasDiscoveryColumns()) Object.assign(row, { contact_status: m.contact_email || m.contact_phone ? "found" : "pending", intent: intentOf(full) });
-  const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
+  const ai = settings?.ai_match === false ? null : await loadAIConfig(db, AI_SHARE).catch(() => null);
   if (ai) {
     try {
       const v = await aiCheck(ai, { title: item.title, summary: text }, offerings, settings?.company_name || "our company", marketLabel(marketOf(settings)));
@@ -815,7 +816,7 @@ async function run(part: "all" | "sources" | "prospects" = "all") {
   const dl = deadline();
   orgScratch<{ dl: Deadline }>("finder-clock", () => ({ dl })).dl = dl;
   const { offerings, minScore, autoOn, autoLeadScore, requireContact, settings, market } = await loadBasics();
-  const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
+  const ai = settings?.ai_match === false ? null : await loadAIConfig(db, AI_SHARE).catch(() => null);
   const ask = aiAsker(ai, offerings, settings, market);
   const modern = await hasDiscoveryColumns();
   const { data: sk } = await db.from("app_secrets").select("secret").eq("name", "serper_key").maybeSingle();
@@ -1110,7 +1111,7 @@ async function handle(body: any, who: { role: "admin" | "rep" }): Promise<Respon
     if (body?.action === "enrich") {
       if (!(await hasDiscoveryColumns())) return json({ error: "Run supabase/migrations/025_discovery.sql in Supabase first." }, 400);
       const { offerings, settings, market } = await loadBasics();
-      const ai = settings?.ai_match === false ? null : await loadAIConfig(db).catch(() => null);
+      const ai = settings?.ai_match === false ? null : await loadAIConfig(db, AI_SHARE).catch(() => null);
       const ask = aiAsker(ai, offerings, settings, market);
       if (!body.opportunity_id) return json(await enrichStep(ask, 6));
       if (!isUuid(body.opportunity_id)) return json({ error: "Opportunity not found" }, 404);

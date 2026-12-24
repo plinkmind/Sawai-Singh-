@@ -126,10 +126,10 @@ export function funnelItems(d: FunnelData): ManagerItem[] {
   if (s.autopilot_on && String(s.autopilot_test_email ?? "").trim()) items.push({ level: "high", kind: "test_mode", count: 1, link: "/knowledge#autopilot",
     title: "Test mode is on: no email reaches a real client",
     detail: `Every bot email goes to ${String(s.autopilot_test_email).trim()}. Empty the test address to start getting leads.` });
-  if (s.autopilot_on && (s.email_via ?? "brevo") !== "gmail" && !(s.inbound_connected && s.reply_domain)) items.push({ level: "high", kind: "replies_blind", count: 1, link: "/knowledge#autopilot",
+  if (s.autopilot_on && (s.email_via ?? "brevo") !== "gmail" && !(s.inbound_connected && s.reply_domain) && !s.replies_shared) items.push({ level: "high", kind: "replies_blind", count: 1, link: "/knowledge#autopilot",
     title: "The bot can't read client replies",
     detail: "Replies go to your mailbox, not to the bot, so it can't turn them into leads. Connect Gmail (Send with: Gmail) or set up the Brevo reply domain." });
-  if (s.autopilot_on && !String(s.ai_base_url ?? "").trim()) items.push({ level: "medium", kind: "no_ai", count: 1, link: "/knowledge#autopilot",
+  if (s.autopilot_on && !s.ai_shared && !String(s.ai_base_url ?? "").trim()) items.push({ level: "medium", kind: "no_ai", count: 1, link: "/knowledge#autopilot",
     title: "No AI connected: emails are generic and there is no buyer check",
     detail: "Connect an AI (Groq, OpenRouter or Gemini work) so each email is personal and only real buyers are contacted." });
   const limit = Number(s.autopilot_daily_limit ?? 20);

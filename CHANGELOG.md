@@ -2,6 +2,17 @@
 
 How to install an update: [docs/UPGRADE.md](docs/UPGRADE.md).
 
+## 2.6 — clients work with your AI and start by themselves (December 2026)
+
+Run `037_shared_ai.sql` in the SQL Editor, then redeploy all five functions and publish the website.
+
+- **Your AI for every company.** A company without its own AI uses the one saved in your own Bot knowledge → Autopilot. It never sees the key, address or model. A company that adds its own AI uses that instead.
+- **A daily limit per company** (300 requests, changeable; Settings → Companies → AI). Searching uses at most 70% of it, so the chatbot and replies always have some left. At the limit, new buyers wait until the next day instead of being emailed unchecked.
+- **Three things to set up.** Business profile now asks for the website, what they sell, and Brevo. The Brevo key and sender are checked before saving, with plain instructions when something is wrong.
+- **Automatic start.** When all three are done, the agents and the Autopilot switch on, once. If the company pauses or stops them, they stay that way. Companies created before this update are not started automatically.
+- **Replies.** If your own company has a Brevo reply domain connected, new companies use it, so the bot reads their clients' answers. Otherwise they need Gmail or their own reply domain.
+- **Settings → Companies** shows what each company still has to set up and how much AI it used today.
+
 ## 2.5 — only important opportunities, and feedback from clients (December 2026)
 
 Run `036_feedback_quality.sql` in the SQL Editor, then redeploy **finder** and **notify**, and publish the website.

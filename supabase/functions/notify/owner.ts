@@ -35,6 +35,24 @@ export function companyInput(b: any): { company: string; name: string; email: st
   return { company, name, email, password };
 }
 
+/** The shared-AI choices from the form: use my AI (default yes), and how many requests a day. */
+export function planInput(b: any): { shared_ai: boolean; ai_daily_limit: number } | { error: string } {
+  const limit = b?.ai_daily_limit === undefined || b?.ai_daily_limit === "" ? 300 : Number(b.ai_daily_limit);
+  if (!Number.isInteger(limit) || limit < 0 || limit > 100000) return { error: "The daily AI limit must be a whole number from 0 to 100000." };
+  return { shared_ai: b?.shared_ai !== false, ai_daily_limit: limit };
+}
+
+export async function setCompanyPlan(raw: any, b: any) {
+  const p = planInput(b);
+  if ("error" in p) return p;
+  const { data: org } = await raw.from("organizations").select("id, is_default").eq("id", b?.org_id).maybeSingle();
+  if (!org) return { error: "Company not found." };
+  if (org.is_default) return { error: "Your own company uses your AI directly, without a limit." };
+  const { error } = await raw.from("org_plans").upsert({ org_id: org.id, ...p }, { onConflict: "org_id" });
+  if (error) return { error: `${error.message}. Run 037_shared_ai.sql.` };
+  return { ok: true, ...p };
+}
+
 export async function listCompanies(raw: any) {
   const [{ data: orgs, error }, { data: members }] = await Promise.all([
     raw.from("organizations").select("id, name, is_default, created_at, disabled_at, disabled_reason, agents_state").order("created_at"),
@@ -59,11 +77,14 @@ export async function listCompanies(raw: any) {
       raw.from("leads").select("id", { count: "exact", head: true }).eq("org_id", o.id),
       raw.from("opportunities").select("id", { count: "exact", head: true }).eq("org_id", o.id),
     ]);
+    const { data: setup } = await raw.rpc("org_setup", { p_org: o.id });
+    const { data: plan } = await raw.from("org_plans").select("shared_ai").eq("org_id", o.id).maybeSingle();
     const signIns = team.map((m: any) => lastSignIn[m.user_id]).filter(Boolean).sort();
     companies.push({
       id: o.id, name: o.name, is_owner: !!o.is_default, created_at: o.created_at, disabled_at: o.disabled_at, disabled_reason: o.disabled_reason,
       agents_state: o.agents_state, admin_email: admin?.email ?? null, admin_name: admin?.name ?? null, team: team.length,
       last_sign_in: signIns.at(-1) ?? null, leads: leads.count ?? 0, opportunities: opps.count ?? 0,
+      setup: setup ?? null, shared_ai: plan?.shared_ai ?? false,
     });
   }
   return { companies };
@@ -72,6 +93,8 @@ export async function listCompanies(raw: any) {
 export async function createCompany(raw: any, b: any) {
   const v = companyInput(b);
   if ("error" in v) return v;
+  const p = planInput(b);
+  if ("error" in p) return p;
   const { data: taken } = await raw.from("team_members").select("org_id").eq("email", v.email).maybeSingle();
   if (taken) return { error: "That email already has a login. Use another email for this company's admin." };
 
@@ -89,7 +112,11 @@ export async function createCompany(raw: any, b: any) {
     return { error: `The company could not be set up (${e2?.message ?? "no organisation"}). Run 033_company_setup.sql in the SQL Editor, then try again.` };
   }
   const m = { org_id: org as string };
-  return { ok: true, org_id: m.org_id, email: v.email, company: v.company };
+  const { error: e3 } = await raw.from("org_plans").update(p).eq("org_id", m.org_id);
+  return {
+    ok: true, org_id: m.org_id, email: v.email, company: v.company,
+    ...(e3 ? { warning: `The company is ready, but the AI choice was not saved: ${e3.message}. Run 037_shared_ai.sql.` } : {}),
+  };
 }
 
 export async function setCompanyActive(raw: any, b: any) {
